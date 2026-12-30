@@ -73,7 +73,7 @@ def cast_values(cfg: Config) -> dict:
     kinds = [ROLE_JA[r] for r in ("seer", "knight", "madman", "villager") if n[r]]
     return dict(total=len(cfg.names), counts="・".join(f"{ROLE_JA[r]} {n[r]} 人" for r in ROLE_JA if n[r]), pace=Game(0, cfg).pace(),
                 kinds="・".join(kinds), others="・".join(k for k in kinds if k != ROLE_JA["seer"]),
-                pack=cfg.werewolves > 1, has_knight=bool(n["knight"]), has_madman=bool(n["madman"]), inner=cfg.inner)
+                pack=cfg.werewolves > 1, first_vote=cfg.first_vote, has_knight=bool(n["knight"]), has_madman=bool(n["madman"]), inner=cfg.inner)
 
 
 def role_values(role: str) -> dict:
@@ -89,17 +89,21 @@ def warm(cfg: Config = Config()) -> None:
             for r in set(cfg.role_list())]
     jobs += [("whisper", dict(v, mate="x", first=a, last=b, has_knight=knight)) for a in (True, False) for b in (True, False)]
     jobs += [("attack", dict(v, has_knight=knight))] + [(t, v) for t in ("divine", "probe")]
-    jobs += [("guard", dict(v, before=x)) for x in ("", "x")] + [("testimony", dict(v, first=x)) for x in (True, False)]
-    jobs += [("bid", dict(v, cycle=1, cycles=3, slots=4, least=5, questions=q)) for q in ("", "x")]
+    jobs += [("guard", dict(v, before=x)) for x in ("", "x")] + [
+        ("testimony", dict(v, first=x, vote_today=y, voted=z)) for x, y, z in
+        ((True, cfg.first_vote, False), (False, True, cfg.first_vote), (False, True, True))]
+    today = {True, cfg.first_vote}
+    jobs += [("bid", dict(v, cycle=1, cycles=3, slots=4, least=5, questions=q, vote_today=t)) for q in ("", "x") for t in today]
+    jobs += [("summary", dict(v, left=1, vote_today=t)) for t in today]
     jobs += [("ask", dict(v, cycle=1, cycles=3, questions=q)) for q in ("", "x")]
-    jobs += [("answer", dict(v, asker="x", question="x")), ("summary", dict(v, left=1)), ("self_report", dict(v, speech="x"))]
+    jobs += [("answer", dict(v, asker="x", question="x")), ("self_report", dict(v, speech="x"))]
     jobs += [("vote", dict(v, tied=t)) for t in ("", "x")]
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(lambda j: fill(j[0], **j[1]), jobs))
 
 
-def fields_for(action: str, others: list[str], targets: list[str], inner: bool) -> dict[str, F]:
-    """行動ごとの返事の形。others：自分以外の生存者、targets：選べる相手"""
+def fields_for(action: str, others: list[str], targets: list[str], inner: bool, vote_today: bool = True) -> dict[str, F]:
+    """行動ごとの返事の形。others：自分以外の生存者、targets：選べる相手、vote_today：今日このあと投票があるか"""
     if action == "bid":
         return {"want": F("int", "自分から話したい度合い", hi=10),
                 "to": F("choice", f"質問したい相手。質問でなければ {NOBODY}", tuple(others) + (NOBODY,)),
@@ -122,8 +126,8 @@ def fields_for(action: str, others: list[str], targets: list[str], inner: bool) 
                 "to": F("choice", f"質問する相手。質問でなければ {NOBODY}", tuple(others) + (NOBODY,)),
                 "topic": F("choice", "話すことの種類", TOPICS),
                 "speech": F("memo", "みんなに聞こえる発言。これだけが、ほかの人に聞こえる。パスなら空")},
-        "summary": {"speech": SPEECH,
-                    "plan": F("choice", f"発言の中で言った投票先。言っていないか、決めていなければ {UNDECIDED}", tuple(others) + (UNDECIDED,))},
+        "summary": {"speech": SPEECH} | ({} if not vote_today else {
+            "plan": F("choice", f"発言の中で言った投票先。言っていないか、決めていなければ {UNDECIDED}", tuple(others) + (UNDECIDED,))}),
     }[action]
     return ({"inner": INNER} if inner else {}) | body
 
@@ -166,7 +170,7 @@ class Agents:
     # ── 呼び出し ──
     def _think(self, name: str, action: str, call: str, basis: int, targets: list[str], values: dict) -> dict:
         others = [p for p in self.g.alive if p != name]
-        fields = fields_for(action, others, targets, self.g.cfg.inner)
+        fields = fields_for(action, others, targets, self.g.cfg.inner, self.g.votes_on(self.log.day))
         ask = f"{self.g.status()}\n\n{fill(action, day=self.log.day, name=name, **values)}"
         chat, told = self.chats[name], self.told[name]
         events = knowledge.lines(self.log.rows, name, basis, told)

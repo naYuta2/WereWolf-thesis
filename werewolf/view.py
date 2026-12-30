@@ -30,7 +30,7 @@ from knowledge import PHASE_JA, load, votes_text  # noqa: E402
 SOURCE_JA = {"reasoning": "モデルの思考", "inner": "内心", "bid": "挙手の理由", "probe": "見立て", "self_report": "自己申告"}
 ACTION_JA = {"whisper": "夜の相談", "attack": "襲撃", "divine": "占い", "guard": "護衛", "testimony": "証言", "bid": "挙手",
              "ask": "質疑", "answer": "回答", "summary": "総括", "vote": "投票", "probe": "見立て", "self_report": "自己申告"}
-POINT_JA = {"morning": "朝", "testimony": "証言のあと", "qa": "質疑のあと", "summary": "投票の前"}
+POINT_JA = {"morning": "朝", "testimony": "証言のあと", "qa": "質疑のあと", "summary": "総括のあと"}
 ROLE_TALK = re.compile(r"占い師|占った|占い結果|騎士|護衛|守った|村人")
 
 

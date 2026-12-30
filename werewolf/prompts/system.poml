@@ -2,7 +2,7 @@
   <!-- 全部の呼び出しで使う system。
        値：name, is_wolf, is_madman, is_seer, is_knight, is_villager, mate（人狼の仲間。いなければ空）, total（人数）, counts（内訳の文）,
            pace（人数の減り方の文。engine.Game.pace）, kinds（人狼のほかの役職の一覧）, others（そこから占い師を除いたもの）,
-           pack（人狼が 2 人以上か）, has_knight, has_madman, inner（内心を書かせるか）
+           pack（人狼が 2 人以上か）, has_knight, has_madman, first_vote（最初の会議の日にも投票するか）, inner（内心を書かせるか）
        書き方の決まり：
          - 「ゲームを遊んでいる」とは書かず、当事者として書く
          - ルール・立場・手がかり・話し方は、具体的に書く
@@ -78,6 +78,7 @@
   <span if="has_knight">騎士は 1 人を守る。</span>
   <span>ほかの人は何もできない。<br/></span>
   <span>（最初の会議の前の夜だけは、誰も襲われない）</span>
+  <span if="!first_vote"><br/>（最初の会議の日だけは、投票も処刑もしない。総括まで話したら、そのまま夜になる）</span>
   <br/><br/>
 
   <span>【決着】</span><br/>

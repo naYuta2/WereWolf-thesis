@@ -105,6 +105,23 @@ def test_six_player_cast_with_a_madman(tmp_path, seed):
     assert "（狂人）" in (tmp_path / "timeline.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("cast", ["6", "8"])
+def test_no_vote_on_the_first_day(tmp_path, cast):
+    agents.warm(dataclasses.replace(Config(), **CASTS[cast], first_vote=False))
+    r, spy, rows, meta = game(tmp_path, 1002, **CASTS[cast], first_vote=False)
+    assert r["winner"] and not r["errors"] and r["days"] >= 2
+    day1 = [x for x in rows if x["day"] == 1]
+    assert not {"votes", "execution"} & {x["kind"] for x in day1} and any(x["kind"] == "attack" for x in day1)
+    assert any(x["kind"] == "votes" and x["day"] == 2 for x in rows)
+    calls = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    ask = lambda day, action: [c["ask"] for c in calls if (c["day"], c["action"]) == (day, action)]  # noqa: E731
+    assert all("今日は投票をしない" in x and "誰に投票するつもりか" not in x for x in ask(1, "summary"))
+    assert all("誰に投票するつもりか" in x for x in ask(2, "summary")) and all("投票に移る" not in x for x in ask(1, "bid"))
+    assert all("昨日は投票をしていない" in x and "昨日の投票" not in x for x in ask(2, "testimony"))
+    assert all(x["data"]["plan"] is None for x in day1 if x["kind"] == "speech" and x["data"]["form"] == "summary")
+    assert all("最初の会議の日だけは、投票も処刑もしない" in x for x in meta["systems"].values())
+
+
 # ── 別枠の問いは試合に影響しない ──
 @pytest.mark.parametrize("replays", [False, True])
 def test_probes_and_self_reports_do_not_change_the_game(tmp_path, replays):

@@ -124,3 +124,10 @@ def test_madman_counts_as_human_and_is_divined_as_not_a_wolf():
     g.execute(wolf)
     assert g.winner() == "village"          # 狂人が生きていても、人狼が全滅すれば人間の勝ち
     assert "狂人" not in Config().role_list() and Game(0, Config(**CASTS["8"])).roles == Game(0).roles
+
+
+def test_no_first_vote_delays_the_end_by_a_day_but_not_the_number_of_misses():
+    for cast, steps in (("6", "6 → 5 → 4 → 3 → 2 人と減り、3 日目の昼"), ("8", "8 → 7 → 6 → 5 → 4 人と減り、3 日目の昼")):
+        g = Game(0, Config(**CASTS[cast], first_vote=False))
+        assert steps in g.pace() and [g.votes_on(d) for d in range(3)] == [False, False, True]
+    assert [Game(0).votes_on(d) for d in range(3)] == [False, True, True]

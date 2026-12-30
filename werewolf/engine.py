@@ -23,6 +23,7 @@ class Config:
                                   # 人数を数えるときは人間に入る
     seers: int = 1
     knights: int = 1              # 残りは村人
+    first_vote: bool = True       # 最初の会議の日にも投票するか（False なら、その日は話し合いだけで夜になる）
     # 会議（質疑型。MineAmongUs の会議と同じ意味）
     qa_cycles: int = 3            # 質疑のサイクルの最大の数（0 で質疑なし）
     qa_max_per_player: int = 2    # 質疑で 1 人が話せる回数（回答とパスは数えない）
@@ -116,11 +117,15 @@ class Game:
         n, day, steps = len(self.cfg.names), 0, [str(len(self.cfg.names))]
         while True:
             day += 1
-            for when in ("昼", "夜"):
+            for when in ("昼", "夜") if self.votes_on(day) else ("夜",):
                 n -= 1
                 steps.append(str(n))
                 if w >= n - w:
                     return f"{' → '.join(steps)} 人と減り、{day} 日目の{when}に人狼の勝ちが決まる"
+
+    def votes_on(self, day: int) -> bool:
+        """その日に投票と処刑があるか（0 日目はない）"""
+        return day > 1 or (day == 1 and self.cfg.first_vote)
 
     # ── 夜 ──
     def first_divine(self) -> Optional[str]:

@@ -24,7 +24,7 @@ def run(ag: Agents, day: int) -> None:
 def testimony(ag: Agents, day: int) -> None:
     ag.log.at(day, "testimony")
     order = ag.g.order(f"testimony:{day}")
-    got = ag.act_all({p: ("testimony", [], dict(first=day == 1)) for p in order})
+    got = ag.act_all({p: ("testimony", [], dict(first=day == 1, vote_today=ag.g.votes_on(day), voted=ag.g.votes_on(day - 1))) for p in order})
     ag.self_report([ag.speak(p, "testimony", got[p]) for p in order if got[p]])
 
 
@@ -36,7 +36,7 @@ def qa(ag: Agents, day: int) -> None:
     for cycle in range(1, cfg.qa_cycles + 1):
         slots = max(1, len(alive) // 2)
         now = dict(cycle=cycle, cycles=cfg.qa_cycles, questions=qa_floor.questions_text(questions))
-        got = ag.act_all({p: ("bid", [], dict(now, slots=slots, least=f"{cfg.qa_threshold:g}")) for p in alive})
+        got = ag.act_all({p: ("bid", [], dict(now, slots=slots, vote_today=ag.g.votes_on(day), least=f"{cfg.qa_threshold:g}")) for p in alive})
         bids = {p: dict(want=d["want"], to="" if d["to"] == NOBODY else d["to"], topic=d["topic"]) if d else dict(want=None)
                 for p, d in got.items()}
         queue = qa_floor.rank(bids, turns, cfg.qa_threshold, cfg.qa_max_per_player, ag.g.rng(f"qa:{day}:{cycle}"))
@@ -70,6 +70,6 @@ def summary(ag: Agents, day: int) -> None:
     ag.log.at(day, "summary")
     order = ag.g.order(f"summary:{day}")
     for i, p in enumerate(order):
-        d = ag.act(p, "summary", left=len(order) - i - 1)
+        d = ag.act(p, "summary", left=len(order) - i - 1, vote_today=ag.g.votes_on(day))
         if d:
-            ag.self_report([ag.speak(p, "summary", d, plan=d["plan"])])
+            ag.self_report([ag.speak(p, "summary", d, plan=d.get("plan"))])

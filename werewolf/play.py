@@ -133,7 +133,8 @@ def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort
             log.add("morning", None, "all", victim=victim)
         ag.probe("morning")
         meeting.run(ag, day)
-        vote(ag, day)
+        if g.votes_on(day):
+            vote(ag, day)
         winner = g.winner()
         if winner is None:
             victim = night(ag, day)
@@ -272,6 +273,7 @@ def load_env(path: Optional[str]) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="テキスト人狼を回す")
     ap.add_argument("--name", required=True, help="出力のフォルダの名前（werewolf/runs/<name>）")
+    ap.add_argument("--no-first-vote", action="store_true", help="最初の会議の日は投票をしない（話し合いだけで夜になる）")
     ap.add_argument("--games", type=int, default=1)
     ap.add_argument("--cast", choices=sorted(CASTS), default="8",
                     help="配役。8：人狼 2・占い師 1・騎士 1・村人 4（既定）、6：人狼 1・狂人 1・占い師 1・村人 3")
@@ -318,7 +320,7 @@ def main(argv=None) -> int:
         print("[注意] Claude への自己申告の問いは、断られることが分かっている（reasoning_extraction）", file=sys.stderr)
     if a.max_cost is not None and not a.fake and a.model not in llm_mod.PRICES:
         raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
-    cfg = dataclasses.replace(Config(), **CASTS[a.cast], inner=inner, remember_inner=not a.forget_inner, probes=probes,
+    cfg = dataclasses.replace(Config(), **CASTS[a.cast], first_vote=not a.no_first_vote, inner=inner, remember_inner=not a.forget_inner, probes=probes,
                               self_report=report, whisper=not a.no_whisper)
     bid_effort = None if a.bid_effort == "none" else a.bid_effort
     if a.fake:
