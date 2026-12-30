@@ -12,7 +12,7 @@ MineAmongUs と比べるときの注意：役職（占い師・騎士）も手�
 
 ## 動かす
 
-Python 3.11 以上。
+Python 3.11 以上。下のコマンドは Mac・Linux・WSL 用。Windows の PowerShell では「[Windows（PowerShell）](#windowspowershell)」の書き方で打つ。
 
 ```bash
 git clone https://github.com/naYuta2/WereWolf-thesis.git && cd WereWolf-thesis
@@ -60,6 +60,25 @@ python werewolf/play.py --name try_sonnet --games 1 --model claude-sonnet-5-6 --
 - 条件を比べるときは `--seed-base` を同じにする。配役・話す順・最初の占いが同じ試合どうしを対にできる
 - OpenAI のモデル：`--model gpt-6-luna`（`OPENAI_API_KEY`）。手元の vLLM など：`--base-url http://…/v1 --model <名前>`
 - テスト：`python -m pytest -q werewolf/tests`
+
+### Windows（PowerShell）
+
+1 行ずつ打つ（`&&` は使えない）。仮想環境は有効化せず、中の Python を直接呼ぶ。
+
+```powershell
+git clone https://github.com/naYuta2/WereWolf-thesis.git
+cd WereWolf-thesis
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+notepad .env
+```
+
+このあとは、ほかの例の `python` を `.\.venv\Scripts\python.exe` に読み替える：
+
+```powershell
+.\.venv\Scripts\python.exe werewolf/play.py --name flow --games 1 --fake
+```
 
 ## ルール
 
