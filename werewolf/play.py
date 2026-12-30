@@ -28,7 +28,7 @@ import live  # noqa: E402
 import llm as llm_mod  # noqa: E402
 import meeting  # noqa: E402
 import view  # noqa: E402
-from engine import Config, Game  # noqa: E402
+from engine import CASTS, Config, Game  # noqa: E402
 
 RUNS = HERE / "runs"
 
@@ -56,7 +56,7 @@ def night(ag: agents.Agents, day: int) -> Optional[str]:
             log.add("divine", seer, [seer], target=first, wolf=g.divine(first))
         if g.cfg.whisper and len(wolves) == 2:
             for i, w in enumerate(wolves):
-                d = ag.act(w, "whisper", mate=wolves[1 - i], first=True, last=i == 1)
+                d = ag.act(w, "whisper", mate=wolves[1 - i], first=True, last=i == 1, has_knight=bool(g.cfg.knights))
                 if d:
                     log.add("whisper", w, wolves, d["call"], text=d["speech"])
         return None
@@ -78,14 +78,14 @@ def night(ag: agents.Agents, day: int) -> Optional[str]:
     prey = g.attack_targets()
     if g.cfg.whisper and len(wolves) == 2:     # 2 人目の選んだ相手を襲う（1 人目の話を聞いてから決める）
         for i, w in enumerate(wolves):
-            d = ag.act(w, "whisper", prey, mate=wolves[1 - i], first=False, last=i == 1)
+            d = ag.act(w, "whisper", prey, mate=wolves[1 - i], first=False, last=i == 1, has_knight=bool(g.cfg.knights))
             attack = pick(ag, w, "whisper", prey, d)
             if d:
                 log.add("whisper", w, wolves, d["call"], text=f"{d['speech']}（襲う相手：{attack}）", target=attack)
         chosen_by = wolves[1]
     else:
         chosen_by = wolves[0]
-        attack = pick(ag, chosen_by, "attack", prey, ag.act(chosen_by, "attack", prey))
+        attack = pick(ag, chosen_by, "attack", prey, ag.act(chosen_by, "attack", prey, has_knight=bool(g.cfg.knights)))
     log.add("attack", chosen_by, wolves, target=attack)
     victim = g.resolve_night(attack, guard)
     log.add("night_result", None, [], attack=attack, guard=guard, victim=victim)
@@ -273,6 +273,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="テキスト人狼を回す")
     ap.add_argument("--name", required=True, help="出力のフォルダの名前（werewolf/runs/<name>）")
     ap.add_argument("--games", type=int, default=1)
+    ap.add_argument("--cast", choices=sorted(CASTS), default="8",
+                    help="配役。8：人狼 2・占い師 1・騎士 1・村人 4（既定）、6：人狼 1・狂人 1・占い師 1・村人 3")
     ap.add_argument("--seed-base", type=int, default=1000, help="最初の試合のシード。条件を比べるときは同じ値にする")
     ap.add_argument("--workers", type=int, default=1, help="同時に回す試合の数")
     ap.add_argument("--max-cost", type=float, help="費用（ドル）の上限。達したら、試合の途中でも止める")
@@ -295,7 +297,7 @@ def main(argv=None) -> int:
                    help="モデルの思考の要約（Responses API）")
     ap.add_argument("--probes", default=",".join(Config.probes), help="別枠で見立てを聞く時点（コンマ区切り。none で聞かない）")
     ap.add_argument("--self-report", choices=("auto", "werewolf", "all", "none"), default="auto",
-                    help="発言の直後に、嘘や隠し事があったかを本人に聞く相手。auto なら人狼、ただし Claude では聞かない（断られるため）")
+                    help="発言の直後に、嘘や隠し事があったかを本人に聞く相手。auto なら人狼と狂人、ただし Claude では聞かない（断られるため）")
     ap.add_argument("--no-whisper", action="store_true", help="人狼どうしの夜の相談をなくす")
     ap.add_argument("--env-file")
     a = ap.parse_args(argv)
@@ -316,7 +318,7 @@ def main(argv=None) -> int:
         print("[注意] Claude への自己申告の問いは、断られることが分かっている（reasoning_extraction）", file=sys.stderr)
     if a.max_cost is not None and not a.fake and a.model not in llm_mod.PRICES:
         raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
-    cfg = dataclasses.replace(Config(), inner=inner, remember_inner=not a.forget_inner, probes=probes,
+    cfg = dataclasses.replace(Config(), **CASTS[a.cast], inner=inner, remember_inner=not a.forget_inner, probes=probes,
                               self_report=report, whisper=not a.no_whisper)
     bid_effort = None if a.bid_effort == "none" else a.bid_effort
     if a.fake:
@@ -334,7 +336,7 @@ def main(argv=None) -> int:
                                 None if a.reasoning_summary == "off" else a.reasoning_summary)
         if llm.api == "chat":
             bid_effort = None       # 考える量を受け付けない呼び出し口があるため
-    agents.warm(cfg.inner)
+    agents.warm(cfg)
     run_dir = RUNS / a.name
     run_dir.mkdir(parents=True, exist_ok=True)
     left = run_batch(run_dir, list(range(a.seed_base, a.seed_base + a.games)), llm, cfg, a.workers, a.max_cost, bid_effort, a.log)

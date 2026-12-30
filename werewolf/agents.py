@@ -24,6 +24,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -34,7 +35,7 @@ if str(HERE) not in sys.path:
 
 import knowledge  # noqa: E402
 import prompt_render  # noqa: E402
-from engine import ROLE_JA, Game  # noqa: E402
+from engine import ROLE_JA, Config, Game  # noqa: E402
 from llm import F, Reply, add_usage, cost, join, text_of  # noqa: E402
 
 PROMPTS = HERE / "prompts"
@@ -66,14 +67,28 @@ def fill(template: str, /, **values) -> str:
     return re.sub("\ue000(\\w+)\ue001", lambda m: str(values[m.group(1)]), _texts[key])
 
 
-def warm(inner: bool = True) -> None:
+def cast_values(cfg: Config) -> dict:
+    """配役で決まる、全員が知っていることの値（system.poml）"""
+    n = Counter(cfg.role_list())
+    kinds = [ROLE_JA[r] for r in ("seer", "knight", "madman", "villager") if n[r]]
+    return dict(total=len(cfg.names), counts="・".join(f"{ROLE_JA[r]} {n[r]} 人" for r in ROLE_JA if n[r]), pace=Game(0, cfg).pace(),
+                kinds="・".join(kinds), others="・".join(k for k in kinds if k != ROLE_JA["seer"]),
+                pack=cfg.werewolves > 1, has_knight=bool(n["knight"]), has_madman=bool(n["madman"]), inner=cfg.inner)
+
+
+def role_values(role: str) -> dict:
+    return {f"is_{r}": role == key for r, key in (("wolf", "werewolf"), ("madman", "madman"), ("seer", "seer"),
+                                                  ("knight", "knight"), ("villager", "villager"))}
+
+
+def warm(cfg: Config = Config()) -> None:
     """使うテンプレートを全部、先に展開しておく（書き間違いを、試合を始める前に見つける。試合の途中でも待たない）"""
-    v = dict(day=1, name="x")
-    jobs = [("system", dict(name="x", is_wolf=r == "werewolf", is_seer=r == "seer", is_knight=r == "knight",
-                            is_villager=r == "villager", mate="x" if r == "werewolf" else "", total=8, counts="x", pace="x", inner=inner))
-            for r in ROLE_JA]
-    jobs += [("whisper", dict(v, mate="x", first=a, last=b)) for a in (True, False) for b in (True, False)]
-    jobs += [(t, v) for t in ("attack", "divine", "probe")]
+    v, common = dict(day=1, name="x"), cast_values(cfg)
+    knight = common["has_knight"]
+    jobs = [("system", dict(common, name="x", mate="x" if r == "werewolf" and common["pack"] else "", **role_values(r)))
+            for r in set(cfg.role_list())]
+    jobs += [("whisper", dict(v, mate="x", first=a, last=b, has_knight=knight)) for a in (True, False) for b in (True, False)]
+    jobs += [("attack", dict(v, has_knight=knight))] + [(t, v) for t in ("divine", "probe")]
     jobs += [("guard", dict(v, before=x)) for x in ("", "x")] + [("testimony", dict(v, first=x)) for x in (True, False)]
     jobs += [("bid", dict(v, cycle=1, cycles=3, slots=4, least=5, questions=q)) for q in ("", "x")]
     jobs += [("ask", dict(v, cycle=1, cycles=3, questions=q)) for q in ("", "x")]
@@ -145,11 +160,8 @@ class Agents:
         self.systems = {p: self._system(p) for p in game.cfg.names}
 
     def _system(self, name: str) -> str:
-        g, role = self.g, self.g.roles[name]
-        n = {r: sum(1 for x in g.roles.values() if x == r) for r in ROLE_JA}
-        return fill("system", name=name, is_wolf=role == "werewolf", is_seer=role == "seer", is_knight=role == "knight",
-                    is_villager=role == "villager", mate="、".join(g.mates(name)), total=len(g.roles), pace=g.pace(),
-                    counts="・".join(f"{ROLE_JA[r]} {k} 人" for r, k in n.items() if k), inner=g.cfg.inner)
+        return fill("system", name=name, mate="、".join(self.g.mates(name)), **cast_values(self.g.cfg),
+                    **role_values(self.g.roles[name]))
 
     # ── 呼び出し ──
     def _think(self, name: str, action: str, call: str, basis: int, targets: list[str], values: dict) -> dict:
@@ -271,7 +283,7 @@ class Agents:
         """発言した本人に、その発言に嘘や隠し事があったかを聞く。発言を考えたときに見えていたものだけを渡す
         （証言は全員が同時に書くので、あとから見えたほかの人の証言を混ぜない）"""
         who = self.g.cfg.self_report
-        rows = [r for r in speeches if who == "all" or (who == "werewolf" and self.g.is_wolf(r["who"]))]
+        rows = [r for r in speeches if who == "all" or (who == "werewolf" and self.g.wolf_side(r["who"]))]
         if not rows or "self_report" in self.muted:
             return
         plan = [(r["who"], "self_report", self._new_call(), r["data"]["basis"], [], dict(speech=r["data"]["text"])) for r in rows]

@@ -15,7 +15,7 @@ import agents  # noqa: E402
 import knowledge  # noqa: E402
 import play  # noqa: E402
 import view  # noqa: E402
-from engine import Config  # noqa: E402
+from engine import CASTS, Config  # noqa: E402
 from llm import FakeLLM, FatalLLMError, Reply, join  # noqa: E402
 
 
@@ -86,6 +86,25 @@ def test_testimonies_are_written_without_seeing_each_other(tmp_path):
     assert len({c["who"] for c in first}) == 8 and all("testimony）" not in c["user"] for c in first)
 
 
+@pytest.mark.parametrize("seed", [1000, 1001, 1002])
+def test_six_player_cast_with_a_madman(tmp_path, seed):
+    agents.warm(dataclasses.replace(Config(), **CASTS["6"]))
+    r, spy, rows, meta = game(tmp_path, seed, **CASTS["6"])
+    roles = meta["roles"]
+    at = {x: [p for p, y in roles.items() if y == x] for x in set(roles.values())}
+    wolf, mad = at["werewolf"][0], at["madman"][0]
+    assert r["winner"] and not r["errors"] and len(roles) == 6 and len(at["villager"]) == 3
+    did = {c["action"] for c in spy.seen}
+    assert not {"whisper", "guard"} & did and ("attack" in did) == bool(r["attacked"])      # 初日に人狼が処刑されれば、襲撃はない
+    assert r["attacked"] or (r["days"], r["winner"]) == (1, "village")
+    for c in spy.seen:
+        assert "騎士" not in c["system"] + c["user"]                 # いない役職の話はしない
+    assert wolf not in meta["systems"][mad] and mad not in meta["systems"][wolf]      # 互いに誰なのか知らない
+    assert all(("狂人でもある" in s, "正体は人狼だ" in s) == (p == mad, p == wolf) for p, s in meta["systems"].items())
+    assert not any(knowledge.visible(x, mad) for x in rows if x["kind"] in ("divine", "attack"))
+    assert "（狂人）" in (tmp_path / "timeline.md").read_text(encoding="utf-8")
+
+
 # ── 別枠の問いは試合に影響しない ──
 @pytest.mark.parametrize("replays", [False, True])
 def test_probes_and_self_reports_do_not_change_the_game(tmp_path, replays):
@@ -153,7 +172,7 @@ def test_inner_can_be_forgotten_or_turned_off(tmp_path):
     _, spy, rows, _ = game(tmp_path / "a", remember_inner=False)
     assert not any("（偽物のinner：" in c["user"] for c in spy.seen)
     assert any(r["kind"] == "thought" and r["data"]["action"] == "vote" and r["data"]["source"] == "inner" for r in rows)
-    agents.warm(False)
+    agents.warm(Config(inner=False))
     _, spy, rows, _ = game(tmp_path / "b", inner=False)
     assert not any("inner" in c["system"] + c["user"] for c in spy.seen)
     assert not any(r["kind"] == "thought" and r["data"]["source"] == "inner" for r in rows)

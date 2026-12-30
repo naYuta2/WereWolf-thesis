@@ -192,7 +192,7 @@ def test_whole_game_over_http(api, tmp_path):
                         else rnd.randint(0, 10) if "の整数）" in x else [] if "の並び。" in x else f"私は占い師だ（{k}）")
         return "end_turn", json.dumps(d, ensure_ascii=False)
     api.make = reply
-    agents.warm(False)
+    agents.warm(Config(inner=False))
     r = play.play_game(1000, api.llm("claude-fable-5-2"), tmp_path / "g1000", Config(inner=False))
     assert r["winner"] and not r["errors"] and r["cost"] > 0
     u = r["usage"]

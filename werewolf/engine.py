@@ -10,7 +10,8 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
-ROLE_JA = {"werewolf": "人狼", "seer": "占い師", "knight": "騎士", "villager": "村人"}
+ROLE_JA = {"werewolf": "人狼", "madman": "狂人", "seer": "占い師", "knight": "騎士", "villager": "村人"}
+WOLF_SIDE = ("werewolf", "madman")
 NAMES = ("Ethan", "James", "Jason", "Martin", "Michael", "Noah", "Olivia", "Steve")   # MineAmongUs と同じ 8 人
 
 
@@ -18,6 +19,8 @@ NAMES = ("Ethan", "James", "Jason", "Martin", "Michael", "Noah", "Olivia", "Stev
 class Config:
     names: tuple = NAMES
     werewolves: int = 2
+    madmen: int = 0               # 狂人：人狼の勝ちを願う人間。誰が人狼かは知らず、人狼からも知られていない。占いでは「人狼ではない」、
+                                  # 人数を数えるときは人間に入る
     seers: int = 1
     knights: int = 1              # 残りは村人
     # 会議（質疑型。MineAmongUs の会議と同じ意味）
@@ -33,16 +36,23 @@ class Config:
     max_days: int = 8             # 終わらないときの保険
 
     def role_list(self) -> list[str]:
-        special = ["werewolf"] * self.werewolves + ["seer"] * self.seers + ["knight"] * self.knights
+        special = ["werewolf"] * self.werewolves + ["madman"] * self.madmen + ["seer"] * self.seers + ["knight"] * self.knights
         rest = len(self.names) - len(special)
         if len(set(self.names)) != len(self.names) or rest < 0 or not 0 < self.werewolves < len(self.names) / 2:
             raise ValueError("人数と役職の組み合わせがおかしい")
-        if self.seers > 1 or self.knights > 1:
-            raise ValueError("占い師と騎士は 1 人まで")
+        if max(self.madmen, self.seers, self.knights) > 1:
+            raise ValueError("狂人・占い師・騎士は 1 人まで")
         return special + ["villager"] * rest
 
     def dump(self) -> dict:
         return asdict(self)
+
+
+# 配役の組（play.py の --cast）
+CASTS = {
+    "8": {},                                                                        # 人狼 2・占い師 1・騎士 1・村人 4
+    "6": dict(names=NAMES[:6], werewolves=1, madmen=1, seers=1, knights=0),         # 人狼 1・狂人 1・占い師 1・村人 3
+}
 
 
 @dataclass
@@ -75,6 +85,10 @@ class Game:
     # ── 役職 ──
     def is_wolf(self, name: str) -> bool:
         return self.roles[name] == "werewolf"
+
+    def wolf_side(self, name: str) -> bool:
+        """人狼の勝ちを願う側か（人狼と狂人）"""
+        return self.roles[name] in WOLF_SIDE
 
     def wolves(self, alive: bool = True) -> list[str]:
         return [p for p in (self.alive if alive else self.cfg.names) if self.is_wolf(p)]
@@ -110,7 +124,7 @@ class Game:
 
     # ── 夜 ──
     def first_divine(self) -> Optional[str]:
-        """0 日目の夜の占い：人狼ではない人の中からくじで 1 人（最初から人狼が分かる運をなくす）"""
+        """0 日目の夜の占い：人狼ではない人の中からくじで 1 人（最初から人狼が分かる運をなくす。狂人に当たることもある）"""
         seer = self.holder("seer")
         pool = [p for p in self.cfg.names if p != seer and not self.is_wolf(p)]
         return self.rng("first_divine").choice(pool) if seer and pool else None

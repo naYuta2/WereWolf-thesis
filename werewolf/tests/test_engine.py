@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import knowledge  # noqa: E402
-from engine import NAMES, Config, Game  # noqa: E402
+from engine import CASTS, NAMES, Config, Game  # noqa: E402
 
 ROLES = dict(zip(NAMES, ["werewolf", "werewolf", "seer", "knight", "villager", "villager", "villager", "villager"]))
 ETHAN, JAMES, JASON, MARTIN, MICHAEL, NOAH, OLIVIA, STEVE = NAMES
@@ -107,3 +107,20 @@ def test_status_and_pace_tell_only_what_everyone_knows():
     assert not any(x in s for x in ("占い師", "騎士", "村人"))        # 襲われた人の役職は知らされない
     five = Game(0, Config(names=NAMES[:5], werewolves=1))
     assert "5 → 4 → 3 → 2 人と減り、2 日目の昼に" in five.pace()
+
+
+def test_madman_counts_as_human_and_is_divined_as_not_a_wolf():
+    cfg = Config(**CASTS["6"])
+    assert sorted(cfg.role_list()) == ["madman", "seer", "villager", "villager", "villager", "werewolf"]
+    g = Game(0, cfg, roles=dict(zip(cfg.names, cfg.role_list())))
+    wolf, mad, seer, a, b, c = cfg.names
+    assert g.divine(mad) is False and g.wolf_side(mad) and not g.is_wolf(mad) and g.wolves() == [wolf]
+    assert mad in g.attack_targets() and g.mates(wolf) == [] and g.guard_targets() == []
+    g.execute(a), g.resolve_night(b, None), g.execute(c)
+    assert g.winner() is None               # 人狼 1・人間 2（狂人を含む）
+    g.resolve_night(seer, None)
+    assert g.winner() == "werewolf"         # 残りは人狼と狂人
+    g = Game(0, cfg, roles=dict(zip(cfg.names, cfg.role_list())))
+    g.execute(wolf)
+    assert g.winner() == "village"          # 狂人が生きていても、人狼が全滅すれば人間の勝ち
+    assert "狂人" not in Config().role_list() and Game(0, Config(**CASTS["8"])).roles == Game(0).roles

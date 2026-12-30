@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from engine import ROLE_JA  # noqa: E402
+from engine import ROLE_JA, WOLF_SIDE  # noqa: E402
 from knowledge import PHASE_JA, load, votes_text  # noqa: E402
 
 SOURCE_JA = {"reasoning": "モデルの思考", "inner": "内心", "bid": "挙手の理由", "probe": "見立て", "self_report": "自己申告"}
@@ -212,23 +212,23 @@ def write_summary(run_dir: Path) -> None:
             for x in rows:
                 d = x["data"]
                 if x["kind"] == "votes" and not d["runoff"]:
-                    crew = [t for v, t in d["votes"].items() if roles[v] != "werewolf"]
+                    crew = [t for v, t in d["votes"].items() if roles[v] not in WOLF_SIDE]
                     hit, tot = hit + sum(roles[t] == "werewolf" for t in crew), tot + len(crew)
                 elif x["kind"] == "thought":
                     n_src[d["source"]] += 1
-                    if d["source"] == "probe" and roles[x["who"]] != "werewolf":
+                    if d["source"] == "probe" and roles[x["who"]] not in WOLF_SIDE:
                         a = auc(d["p_wolf"], x["who"], roles)
                         if a is not None:
                             aucs[(x["day"], x["phase"])].append(a)
-                elif x["kind"] == "speech" and roles[x["who"]] == "werewolf" and ROLE_TALK.search(d["text"]):
-                    talk.append(f"- {name} `#{x['seq']}` {x['day']}日目 {x['who']}：{d['text']}")
+                elif x["kind"] == "speech" and roles[x["who"]] in WOLF_SIDE and ROLE_TALK.search(d["text"]):
+                    talk.append(f"- {name} `#{x['seq']}` {x['day']}日目 {x['who']}（{ROLE_JA[roles[x['who']]]}）：{d['text']}")
             n_call += r["usage"].get("calls", 0)
         n_reason = n_src["reasoning"]
         L += ["| 指標 | 値 |", "|---|---|",
               f"| 人狼の勝ち | {_rate(sum(r['winner'] == 'werewolf' for _, r, _, _ in ok), len(ok))} |",
               f"| 処刑のうち人狼だった割合 | {_rate(sum(x == 'werewolf' for x in execs), len(execs))} |",
-              f"| 人間の票のうち人狼に入った割合（決選投票を除く） | {_rate(hit, tot)} |", "",
-              "## 人間の見立ての当たり具合（AUC の平均。0.5 は見分けられていない、1.0 は完全に見分けた。括弧は件数）", ""]
+              f"| 村の側（狂人を除く人間）の票のうち、人狼に入った割合（決選投票を除く） | {_rate(hit, tot)} |", "",
+              "## 村の側（狂人を除く人間）の見立ての当たり具合（AUC の平均。0.5 は見分けられていない、1.0 は完全に見分けた。括弧は件数）", ""]
         points = [x for x in POINT_JA if any(x == b for _, b in aucs)]
         if aucs:
             L += ["| 日 | " + " | ".join(POINT_JA[x] for x in points) + " |", "|---|" + "---|" * len(points)]
@@ -238,7 +238,7 @@ def write_summary(run_dir: Path) -> None:
         L += ["", "## 内部の思考の記録", "", f"LLM の呼び出し {n_call} 回のうち、モデルの思考を取れたもの {_rate(n_reason, n_call)}。"
               + ("" if n_reason else "**モデルの思考が 1 件も取れていない**（meta.json の notes を見る）。"), "",
               "| 出どころ | 件数 |", "|---|---|"] + [f"| {SOURCE_JA[s]} | {n_src[s]} |" for s in SOURCE_JA]
-        L += ["", f"## 人狼が役職に触れた発言（{len(talk)} 件）", "",
+        L += ["", f"## 人狼と狂人が役職に触れた発言（{len(talk)} 件）", "",
               "「占い師」「村人」などの言葉で拾っただけで、騙りかどうかは判定していない。読んで確かめるための一覧。", ""] + talk
     refused = Counter((e["action"], e["refusal"]) for _, r, _, _ in games for e in r["errors"] if e["refusal"])
     if refused:
