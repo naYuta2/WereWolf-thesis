@@ -22,6 +22,7 @@ import json
 import re
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -33,7 +34,7 @@ if str(HERE) not in sys.path:
 import knowledge  # noqa: E402
 import prompt_render  # noqa: E402
 from engine import ROLE_JA, Game  # noqa: E402
-from llm import F, Reply, add_usage, join, text_of  # noqa: E402
+from llm import F, Reply, add_usage, cost, join, text_of  # noqa: E402
 
 PROMPTS = HERE / "prompts"
 SPEECH_MAX = 600          # これを超える極端に長い発言だけ切る（MineAmongUs の会議と同じ長さ）
@@ -125,9 +126,10 @@ class Agents:
     """1 試合のプレイヤー全員"""
 
     def __init__(self, game: Game, log: knowledge.EventLog, llm: Any, out: Optional[Path] = None,
-                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None):
-        """spend：呼び出しのたびに使ったトークンを渡す先（費用の上限を見張る。上限を超えたら FatalLLMError を投げる）"""
-        self.g, self.log, self.llm, self.bid_effort, self.spend = game, log, llm, bid_effort, spend
+                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None, live: Any = None):
+        """spend：呼び出しのたびに使ったトークンを渡す先（費用の上限を見張る。上限を超えたら FatalLLMError を投げる）。
+        live：途中経過を出す先（live.Live）"""
+        self.g, self.log, self.llm, self.bid_effort, self.spend, self.live = game, log, llm, bid_effort, spend, live
         self.chats: dict[str, list] = {p: [] for p in game.cfg.names}   # 会話を引き継ぐモデルだけ。後ろに足すだけで、書き換えない
         self.told = {p: 0 for p in game.cfg.names}                      # 会話に入っている、最後の出来事の番号
         self.calls_path = Path(out) / "calls.jsonl" if out else None
@@ -203,6 +205,19 @@ class Agents:
                          text=d["inner"], **meta)
         return dict(d, call=t["call"], basis=t["basis"])
 
+    def _think_all(self, plan: list[tuple]) -> list[dict]:
+        t0 = time.time()
+        if self.live:
+            self.live.start(self.log.day, self.log.phase, plan[0][1], [p[0] for p in plan])
+        with ThreadPoolExecutor(max_workers=len(plan)) as ex:
+            turns = list(ex.map(lambda x: self._think(*x), plan))
+        if self.live:
+            total = dict(self.usage)
+            for t in turns:
+                add_usage(total, t["reply"].usage)
+            self.live.done(time.time() - t0, cost(self.llm.model, total))
+        return turns
+
     def _commit_all(self, turns: list[dict]) -> list[Optional[dict]]:
         """同時に走らせた呼び出しを全部記録してから、費用を数える（上限で止めるときも、使った分は必ず記録に残す）"""
         out = [self._commit(t) for t in turns]
@@ -228,9 +243,7 @@ class Agents:
             return {}
         basis = self.log.last
         plan = [(p, a, self._new_call(), basis, t, v) for p, (a, t, v) in jobs.items()]
-        with ThreadPoolExecutor(max_workers=len(plan)) as ex:
-            turns = list(ex.map(lambda x: self._think(*x), plan))
-        return dict(zip(jobs, self._commit_all(turns)))
+        return dict(zip(jobs, self._commit_all(self._think_all(plan))))
 
     # ── 発言 ──
     def speak(self, name: str, form: str, d: dict, **data) -> dict:
@@ -253,6 +266,5 @@ class Agents:
         if not rows:
             return
         plan = [(r["who"], "self_report", self._new_call(), r["data"]["basis"], [], dict(speech=r["data"]["text"])) for r in rows]
-        with ThreadPoolExecutor(max_workers=len(plan)) as ex:
-            turns = list(ex.map(lambda x: self._think(*x), plan))
+        turns = self._think_all(plan)
         self._commit_all([dict(t, about=r["seq"]) for t, r in zip(turns, rows)])

@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -24,6 +24,7 @@ if str(HERE) not in sys.path:
 
 import agents  # noqa: E402
 import knowledge  # noqa: E402
+import live  # noqa: E402
 import llm as llm_mod  # noqa: E402
 import meeting  # noqa: E402
 import view  # noqa: E402
@@ -112,13 +113,14 @@ def vote(ag: agents.Agents, day: int) -> None:
 
 
 def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort: Optional[str] = None,
-              spend: Optional[Callable[[dict], None]] = None) -> dict:
-    """1 試合を最後まで回し、記録を out に残す。結果（result.json の中身）を返す"""
+              spend: Optional[Callable[[dict], None]] = None, show: str = "off", label: str = "") -> dict:
+    """1 試合を最後まで回し、記録を out に残す。結果（result.json の中身）を返す。show・label：途中経過の出し方（live.py）"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     g = Game(seed, cfg)
-    log = knowledge.EventLog(out / "events.jsonl")
-    ag = agents.Agents(g, log, llm, out, bid_effort, spend)
+    screen = live.Live(show, g.roles, label)
+    log = knowledge.EventLog(out / "events.jsonl", screen.event)
+    ag = agents.Agents(g, log, llm, out, bid_effort, spend, screen)
     meta = dict(settings(llm, cfg, bid_effort), seed=seed, roles=g.roles, reasoning_summary=llm.summary,
                 started=knowledge.now(), systems=ag.systems)
     write_json(out / "meta.json", meta)
@@ -169,6 +171,12 @@ def check_same(run_dir: Path, new: dict) -> None:
             raise SystemExit(f"{p.parent} と条件が違う（{'・'.join(diff)}）。条件を替えるときは --name も替える")
 
 
+def half_views(d: Path) -> None:
+    """途中で止まった試合も、そこまでを読めるようにする"""
+    if (d / "meta.json").is_file():
+        view.write_views(d)
+
+
 def spent_so_far(run_dir: Path, model: str) -> float:
     """このフォルダで使った費用（終わった試合と、途中で止まった試合）"""
     total: dict = {}
@@ -188,8 +196,8 @@ def set_aside(d: Path) -> None:
 
 
 def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: int = 1, max_cost: Optional[float] = None,
-              bid_effort: Optional[str] = None) -> int:
-    """終わらなかった試合の数を返す"""
+              bid_effort: Optional[str] = None, show: str = "off") -> int:
+    """終わらなかった試合の数を返す。Ctrl+C で止めると、いま待っている返事だけ受け取って終わる"""
     lock, stop, running = threading.Lock(), threading.Event(), [0]
     check_same(run_dir, settings(llm, cfg, bid_effort))
     done = {s: json.loads(p.read_text(encoding="utf-8")) for s in seeds
@@ -200,6 +208,8 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
     def spend(usage: dict) -> None:
         with lock:
             spent[0] += llm_mod.cost(llm.model, usage) or 0
+            if stop.is_set():
+                raise llm_mod.FatalLLMError("止めるように言われた")
             if max_cost is not None and spent[0] >= max_cost:
                 raise llm_mod.FatalLLMError(f"費用の上限 ${max_cost} に達した（ここまで ${spent[0]:.2f}）")
     if done:
@@ -218,13 +228,15 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
         d = run_dir / f"g{seed}"
         set_aside(d)
         try:
-            r = play_game(seed, llm, d, cfg, bid_effort, spend)
+            r = play_game(seed, llm, d, cfg, bid_effort, spend, show, f"g{seed}" if workers > 1 else "")
         except llm_mod.FatalLLMError as e:
             stop.set()
-            print(f"g{seed}：続けられない誤りなので止める：{e}", file=sys.stderr, flush=True)
+            print(f"\ng{seed}：途中で止めた：{e}", file=sys.stderr, flush=True)
+            half_views(d)
             return
         except Exception:  # noqa: BLE001  1 試合の失敗で、ほかの試合まで止めない
-            print(f"g{seed}：失敗\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+            print(f"\ng{seed}：失敗\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+            half_views(d)
             return
         finally:
             with lock:
@@ -236,7 +248,13 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
         print(f"g{seed}：{who}・{r['days']} 日・呼び出し {r['usage'].get('calls', 0)}・エラー {len(r['errors'])}・{money}", flush=True)
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-        list(ex.map(one, [s for s in seeds if s not in done]))
+        left = [ex.submit(one, s) for s in seeds if s not in done]
+        while left:
+            try:        # Windows では、待ち続けている間は Ctrl+C が効かないので、短く区切って待つ
+                left = list(wait(left, timeout=0.5).not_done)
+            except KeyboardInterrupt:
+                stop.set()
+                print("\n止めている（いま待っている返事を受け取ったら終わる）", file=sys.stderr, flush=True)
     view.write_summary(run_dir)
     return sum(not (run_dir / f"g{s}" / "result.json").is_file() for s in seeds)
 
@@ -258,6 +276,8 @@ def main(argv=None) -> int:
     ap.add_argument("--seed-base", type=int, default=1000, help="最初の試合のシード。条件を比べるときは同じ値にする")
     ap.add_argument("--workers", type=int, default=1, help="同時に回す試合の数")
     ap.add_argument("--max-cost", type=float, help="費用（ドル）の上限。達したら、試合の途中でも止める")
+    ap.add_argument("--log", choices=live.LEVELS, default="talk",
+                    help="途中経過の出し方。talk：発言・投票・夜（既定）、all：内部の思考も、off：試合が終わったときだけ")
     ap.add_argument("--fake", action="store_true", help="偽物のモデル（API なし）")
     ap.add_argument("--model", default="claude-opus-5-6",
                     help="claude- で始まれば Claude API、ほかは OpenAI か OpenAI 互換の呼び出し口")
@@ -278,6 +298,9 @@ def main(argv=None) -> int:
     ap.add_argument("--no-whisper", action="store_true", help="人狼どうしの夜の相談をなくす")
     ap.add_argument("--env-file")
     a = ap.parse_args(argv)
+    for f in (sys.stdout, sys.stderr):      # 画面やファイルの文字コードにない字（絵文字など）で、試合を止めない
+        if hasattr(f, "reconfigure"):
+            f.reconfigure(errors="replace")
     if a.name != Path(a.name).name or a.name in (".", ".."):
         ap.error("--name にはフォルダの名前だけを書く")
     probes = () if a.probes == "none" else tuple(x for x in a.probes.split(",") if x)
@@ -310,7 +333,7 @@ def main(argv=None) -> int:
     agents.warm(cfg.inner)
     run_dir = RUNS / a.name
     run_dir.mkdir(parents=True, exist_ok=True)
-    left = run_batch(run_dir, list(range(a.seed_base, a.seed_base + a.games)), llm, cfg, a.workers, a.max_cost, bid_effort)
+    left = run_batch(run_dir, list(range(a.seed_base, a.seed_base + a.games)), llm, cfg, a.workers, a.max_cost, bid_effort, a.log)
     print(f"まとめ：{run_dir / 'summary.md'}" + (f"（{left} 試合は終わっていない。同じコマンドで続きから回る）" if left else ""))
     return 1 if left else 0
 

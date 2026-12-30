@@ -19,7 +19,7 @@ import json
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 PHASE_JA = {"night": "夜", "morning": "朝", "testimony": "会議・証言", "qa": "会議・質疑", "summary": "会議・総括",
             "vote": "投票", "runoff": "決選投票", "execution": "処刑", "end": "終わり"}
@@ -30,8 +30,9 @@ def now() -> str:
 
 
 class EventLog:
-    def __init__(self, path: Optional[Path] = None):
-        self.path = Path(path) if path else None
+    def __init__(self, path: Optional[Path] = None, watch: Optional[Callable[[dict], None]] = None):
+        """watch：1 件書くたびに呼ぶ先（途中経過を画面に出す）"""
+        self.path, self.watch = Path(path) if path else None, watch
         self.rows: list[dict] = []
         self.day, self.phase = 0, "night"
         self._lock = threading.Lock()
@@ -56,7 +57,9 @@ class EventLog:
             if self.path:
                 with self.path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            return row
+        if self.watch:
+            self.watch(row)
+        return row
 
 
 def load(path: Path) -> list[dict]:
