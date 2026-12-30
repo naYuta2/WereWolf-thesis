@@ -1,0 +1,4 @@
+openai>=3.76
+poml>=0.0.8
+python-dotenv>=1.2
+pytest>=9

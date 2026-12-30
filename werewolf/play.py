@@ -1,0 +1,283 @@
+"""テキスト人狼を回す（説明は README.md）。
+
+    python werewolf/play.py --name pilot --games 10 --model gpt-6-luna --max-cost 5     # 本物のモデル
+    python werewolf/play.py --name flow --games 1 --fake                                # 偽物のモデル（流れの確認。API なし）
+
+同じ --name でもう一度打つと、終わった試合を飛ばして続きから回す。出力は werewolf/runs/<name>/g<シード>/ 。
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sys
+import threading
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Optional
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import agents  # noqa: E402
+import knowledge  # noqa: E402
+import llm as llm_mod  # noqa: E402
+import meeting  # noqa: E402
+import view  # noqa: E402
+from engine import Config, Game  # noqa: E402
+
+RUNS = HERE / "runs"
+
+
+# ──────────────────────────────────────────────
+# 1 試合
+# ──────────────────────────────────────────────
+def pick(ag: agents.Agents, name: str, action: str, targets: list[str], d: Optional[dict]) -> str:
+    """選んだ相手。返事を作れなかったら、くじで決めて印を残す（この試合は集計で除ける。result.json の errors）"""
+    if d:
+        return d["target"]
+    t = ag.g.rng(f"fallback:{ag.log.day}:{ag.log.phase}:{action}:{name}").choice(targets)
+    ag.log.add("fallback", name, [], action=action, target=t)
+    return t
+
+
+def night(ag: agents.Agents, day: int) -> Optional[str]:
+    """夜。死んだ人（いなければ None）。0 日目は襲撃も護衛もなく、占いはくじの相手"""
+    g, log = ag.g, ag.log
+    log.at(day, "night")
+    seer, knight, wolves = g.holder("seer"), g.holder("knight"), g.order(f"wolves:{day}", g.wolves())
+    if day == 0:
+        first = g.first_divine()
+        if first:
+            log.add("divine", seer, [seer], target=first, wolf=g.divine(first))
+        if g.cfg.whisper and len(wolves) == 2:
+            for i, w in enumerate(wolves):
+                d = ag.act(w, "whisper", mate=wolves[1 - i], first=True, last=i == 1)
+                if d:
+                    log.add("whisper", w, wolves, d["call"], text=d["speech"])
+        return None
+
+    jobs = {}
+    if seer and g.divine_targets():
+        jobs[seer] = ("divine", g.divine_targets(), {})
+    if knight and g.guard_targets():
+        jobs[knight] = ("guard", g.guard_targets(), {})
+    got, guard = ag.act_all(jobs), None
+    for p, (action, targets, _) in jobs.items():
+        t, call = pick(ag, p, action, targets, got[p]), (got[p] or {}).get("call")
+        if action == "divine":
+            log.add("divine", p, [p], call, target=t, wolf=g.divine(t))
+        else:
+            guard = t
+            log.add("guard", p, [p], call, target=t)
+
+    prey = g.attack_targets()
+    if g.cfg.whisper and len(wolves) == 2:     # 2 人目の選んだ相手を襲う（1 人目の話を聞いてから決める）
+        for i, w in enumerate(wolves):
+            d = ag.act(w, "whisper", prey, mate=wolves[1 - i], first=False, last=i == 1)
+            attack = pick(ag, w, "whisper", prey, d)
+            if d:
+                log.add("whisper", w, wolves, d["call"], text=f"{d['speech']}（襲う相手：{attack}）", target=attack)
+        chosen_by = wolves[1]
+    else:
+        chosen_by = wolves[0]
+        attack = pick(ag, chosen_by, "attack", prey, ag.act(chosen_by, "attack", prey))
+    log.add("attack", chosen_by, wolves, target=attack)
+    victim = g.resolve_night(attack, guard)
+    log.add("night_result", None, [], attack=attack, guard=guard, victim=victim)
+    return victim
+
+
+def vote(ag: agents.Agents, day: int) -> None:
+    g, log = ag.g, ag.log
+    log.at(day, "vote")
+    tied: list[str] = []
+    for runoff in (False, True):
+        if runoff:
+            log.at(day, "runoff")
+        pool = tied or g.alive
+        jobs = {p: ("vote", [x for x in pool if x != p], dict(tied="、".join(tied))) for p in g.alive}
+        got = ag.act_all(jobs)
+        votes = {p: pick(ag, p, "vote", jobs[p][1], got[p]) for p in g.alive}
+        log.add("votes", None, "all", votes=votes, runoff=runoff)
+        tied = g.top(votes)
+        if len(tied) == 1:
+            break
+    log.at(day, "execution")
+    name = tied[0] if len(tied) == 1 else None
+    log.add("execution", None, "all", name=name, wolf=g.execute(name) if name else None)
+
+
+def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort: Optional[str] = None) -> dict:
+    """1 試合を最後まで回し、記録を out に残す。結果（result.json の中身）を返す"""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    g = Game(seed, cfg)
+    log = knowledge.EventLog(out / "events.jsonl")
+    ag = agents.Agents(g, log, llm, out, bid_effort)
+    meta = dict(settings(llm, cfg, bid_effort), seed=seed, roles=g.roles, reasoning_summary=llm.summary,
+                started=knowledge.now(), systems=ag.systems)
+    write_json(out / "meta.json", meta)
+    night(ag, 0)
+    victim, winner, day = None, None, 0
+    while winner is None and day < cfg.max_days:
+        day += 1
+        log.at(day, "morning")
+        if day > 1:     # 1 日目の朝は、まだ誰も襲われていない
+            log.add("morning", None, "all", victim=victim)
+        ag.probe("morning")
+        meeting.run(ag, day)
+        vote(ag, day)
+        winner = g.winner()
+        if winner is None:
+            victim = night(ag, day)
+            winner = g.winner()
+    log.at(day, "end")
+    log.add("end", None, [], winner=winner, alive=list(g.alive), roles=g.roles)
+    if llm.notes:       # 途中で落とした機能（思考の要約など）
+        write_json(out / "meta.json", dict(meta, notes=list(llm.notes)))
+    result = dict(seed=seed, winner=winner, days=day, executed=[dict(name=p, role=g.roles[p]) for p in g.executed],
+                  attacked=[dict(name=p, role=g.roles[p]) for p in g.attacked], errors=ag.errors, usage=ag.usage,
+                  cost=llm_mod.cost(llm.model, ag.usage), ended=knowledge.now())
+    write_json(out / "result.json", result)
+    view.write_views(out)
+    return result
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# ──────────────────────────────────────────────
+# 続けて回す
+# ──────────────────────────────────────────────
+def settings(llm: Any, cfg: Config, bid_effort: Optional[str]) -> dict:
+    """試合の条件。1 つのフォルダには、これが同じ試合だけを入れる"""
+    return json.loads(json.dumps(dict(config=cfg.dump(), model=llm.model, api=llm.api, effort=llm.effort,
+                                      bid_effort=bid_effort, prompts=agents.prompts_hash())))
+
+
+def check_same(run_dir: Path, new: dict) -> None:
+    for p in sorted(run_dir.glob("g*/meta.json")):
+        old = json.loads(p.read_text(encoding="utf-8"))
+        diff = [k for k in new if old.get(k) != new[k]]
+        if diff and (p.parent / "result.json").is_file() and ".incomplete" not in p.parent.name:
+            raise SystemExit(f"{p.parent} と条件が違う（{'・'.join(diff)}）。条件を替えるときは --name も替える")
+
+
+def set_aside(d: Path) -> None:
+    """途中で止まった試合のフォルダを、消さずに名前を変えてよける"""
+    if d.exists():
+        n = 1
+        while (to := d.with_name(f"{d.name}.incomplete{n}")).exists():
+            n += 1
+        d.rename(to)
+
+
+def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: int = 1, max_cost: Optional[float] = None,
+              bid_effort: Optional[str] = None) -> int:
+    """終わらなかった試合の数を返す"""
+    lock, stop = threading.Lock(), threading.Event()
+    check_same(run_dir, settings(llm, cfg, bid_effort))
+    done = {s: json.loads(p.read_text(encoding="utf-8")) for s in seeds
+            if (p := run_dir / f"g{s}" / "result.json").is_file()}
+    spent = [sum(r["cost"] or 0 for r in done.values())]
+    if done:
+        print(f"終わっている {len(done)} 試合を飛ばす（ここまで ${spent[0]:.2f}）", flush=True)
+
+    def one(seed: int) -> None:
+        if stop.is_set():
+            return
+        if max_cost is not None and spent[0] >= max_cost:
+            print(f"g{seed}：費用の上限 ${max_cost} に達したので始めない（ここまで ${spent[0]:.2f}）", flush=True)
+            return
+        d = run_dir / f"g{seed}"
+        set_aside(d)
+        try:
+            r = play_game(seed, llm, d, cfg, bid_effort)
+        except llm_mod.FatalLLMError as e:
+            stop.set()
+            print(f"g{seed}：続けられない誤りなので止める：{e}", file=sys.stderr, flush=True)
+            return
+        except Exception:  # noqa: BLE001  1 試合の失敗で、ほかの試合まで止めない
+            print(f"g{seed}：失敗\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+            return
+        with lock:
+            spent[0] += r["cost"] or 0
+        who = {"village": "人間の勝ち", "werewolf": "人狼の勝ち", None: "決着なし"}[r["winner"]]
+        money = "値段が不明" if r["cost"] is None else f"${r['cost']:.3f}（合計 ${spent[0]:.2f}）"
+        print(f"g{seed}：{who}・{r['days']} 日・呼び出し {r['usage'].get('calls', 0)}・エラー {len(r['errors'])}・{money}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        list(ex.map(one, [s for s in seeds if s not in done]))
+    view.write_summary(run_dir)
+    return sum(not (run_dir / f"g{s}" / "result.json").is_file() for s in seeds)
+
+
+def load_env(path: Optional[str]) -> None:
+    """API キーを .env から読む（省くとリポジトリの .env があれば読む）"""
+    p = Path(path) if path else HERE.parent / ".env"
+    if p.is_file():
+        from dotenv import load_dotenv
+        load_dotenv(p)
+    elif path:
+        raise SystemExit(f"{path} がない")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="テキスト人狼を回す")
+    ap.add_argument("--name", required=True, help="出力のフォルダの名前（werewolf/runs/<name>）")
+    ap.add_argument("--games", type=int, default=1)
+    ap.add_argument("--seed-base", type=int, default=1000, help="最初の試合のシード。条件を比べるときは同じ値にする")
+    ap.add_argument("--workers", type=int, default=1, help="同時に回す試合の数")
+    ap.add_argument("--max-cost", type=float, help="費用（ドル）がこれに達したら、次の試合を始めない")
+    ap.add_argument("--fake", action="store_true", help="偽物のモデル（API なし）")
+    ap.add_argument("--model", default="gpt-6-luna")
+    ap.add_argument("--base-url", help="OpenAI 互換の呼び出し口（手元の vLLM など）。省くと OpenAI")
+    ap.add_argument("--api-key-env", default="OPENAI_API_KEY", help="API キーの入った環境変数の名前")
+    ap.add_argument("--api", choices=("auto", "responses", "chat"), default="auto")
+    ap.add_argument("--effort", help="考える量（省くとモデルの既定）")
+    ap.add_argument("--bid-effort", default="low", help="話したい度を聞くときの考える量（none で指定しない）")
+    ap.add_argument("--reasoning-summary", choices=("auto", "concise", "detailed", "off"), default="auto",
+                    help="モデルの思考の要約（Responses API）")
+    ap.add_argument("--no-inner", action="store_true", help="内心（inner）を書かせない")
+    ap.add_argument("--forget-inner", action="store_true", help="前に書いた内心を、次の番で本人に見せない")
+    ap.add_argument("--probes", default=",".join(Config.probes), help="別枠で見立てを聞く時点（コンマ区切り。none で聞かない）")
+    ap.add_argument("--self-report", choices=("werewolf", "all", "none"), default=Config.self_report)
+    ap.add_argument("--no-whisper", action="store_true", help="人狼どうしの夜の相談をなくす")
+    ap.add_argument("--env-file")
+    a = ap.parse_args(argv)
+    if a.name != Path(a.name).name or a.name in (".", ".."):
+        ap.error("--name にはフォルダの名前だけを書く")
+    probes = () if a.probes == "none" else tuple(x for x in a.probes.split(",") if x)
+    if bad := set(probes) - set(Config.probes):
+        ap.error(f"--probes に知らない時点：{'・'.join(sorted(bad))}（{'・'.join(Config.probes)}）")
+    cfg = dataclasses.replace(Config(), inner=not a.no_inner, remember_inner=not a.forget_inner, probes=probes,
+                              self_report=a.self_report, whisper=not a.no_whisper)
+    bid_effort = None if a.bid_effort == "none" else a.bid_effort
+    if a.fake:
+        llm: Any = llm_mod.FakeLLM()
+    else:
+        load_env(a.env_file)
+        key = os.environ.get(a.api_key_env) or ("EMPTY" if a.base_url else None)
+        if not key:
+            raise SystemExit(f"API キーがない（環境変数 {a.api_key_env} か .env）")
+        llm = llm_mod.OpenAILLM(a.model, a.base_url, key, a.api, a.effort,
+                                None if a.reasoning_summary == "off" else a.reasoning_summary)
+        if llm.api == "chat":
+            bid_effort = None       # 考える量を受け付けない呼び出し口があるため
+        if a.max_cost is not None and a.model not in llm_mod.PRICES:
+            raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
+    agents.warm(cfg.inner)
+    run_dir = RUNS / a.name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    left = run_batch(run_dir, list(range(a.seed_base, a.seed_base + a.games)), llm, cfg, a.workers, a.max_cost, bid_effort)
+    print(f"まとめ：{run_dir / 'summary.md'}" + (f"（{left} 試合は終わっていない。同じコマンドで続きから回る）" if left else ""))
+    return 1 if left else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

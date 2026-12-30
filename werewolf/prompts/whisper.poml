@@ -1,0 +1,8 @@
+<poml>
+  <!-- 人狼どうしの夜の相談。値：day, name, mate, first（最初の夜か。最初の夜は襲わない）, last（あとに話す方か） -->
+  <span>{{ day }}日目の夜。いま話せるのは、仲間の {{ mate }} だけ。ほかの人には聞こえない。</span>
+  <span if="first">今夜は誰も襲わない。明日からの会議に向けて、{{ mate }} に話したいことを話して。</span>
+  <span if="!first">今夜襲う相手を選び、{{ mate }} に話したいことを話して。</span>
+  <span if="!first && !last">このあと {{ mate }} が話し、2 人の選んだ相手が違えば {{ mate }} の選んだ相手を襲う。</span>
+  <span if="!first && last">2 人の選んだ相手が違えば、あなたの選んだ相手を襲う。</span>
+</poml>

@@ -1,0 +1,83 @@
+"""ルール（engine.py）と記録（knowledge.py）のテスト。LLM も POML も使わない"""
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import knowledge  # noqa: E402
+from engine import NAMES, Config, Game  # noqa: E402
+
+ROLES = dict(zip(NAMES, ["werewolf", "werewolf", "seer", "knight", "villager", "villager", "villager", "villager"]))
+ETHAN, JAMES, JASON, MARTIN, MICHAEL, NOAH, OLIVIA, STEVE = NAMES
+
+
+def test_same_seed_same_cards_and_all_seats_get_every_role():
+    a, b = Game(7), Game(7)
+    assert a.roles == b.roles and a.order("testimony:1") == b.order("testimony:1") and a.first_divine() == b.first_divine()
+    assert sorted(a.roles.values()) == sorted(Config().role_list())
+    seen = {(p, r) for s in range(300) for p, r in Game(s).roles.items()}
+    assert len(seen) == 8 * 4      # 名前と役職が結び付いていない
+
+
+def test_first_divine_is_never_a_wolf_or_the_seer():
+    for s in range(200):
+        g = Game(s)
+        t = g.first_divine()
+        assert not g.is_wolf(t) and t != g.holder("seer")
+
+
+def test_night():
+    g = Game(0, roles=dict(ROLES))
+    assert g.guard_targets() == [p for p in NAMES if p != MARTIN]
+    assert g.resolve_night(NOAH, NOAH) is None and NOAH in g.alive           # 守られた
+    assert NOAH not in g.guard_targets()                                     # 2 晩続けては守れない
+    assert g.resolve_night(NOAH, STEVE) == NOAH and NOAH not in g.alive
+    assert NOAH not in g.attack_targets() and not {ETHAN, JAMES} & set(g.attack_targets())
+    assert g.divine(ETHAN) is True and ETHAN not in g.divine_targets()
+    g.execute(JASON)
+    assert g.holder("seer") is None and g.divine_targets() == []
+    g.execute(MARTIN)
+    assert g.guard_targets() == []
+
+
+def test_votes_and_winner():
+    assert Game.top({"a": "x", "b": "y", "c": "x"}) == ["x"]
+    assert Game.top({"a": "x", "b": "y"}) == ["x", "y"]
+    g = Game(0, roles=dict(ROLES))
+    for p in (STEVE, OLIVIA, NOAH):
+        assert g.winner() is None
+        g.execute(p)
+    assert g.winner() is None        # 人狼 2・人間 3
+    g.execute(MICHAEL)
+    assert g.winner() == "werewolf"  # 2 対 2
+    g = Game(0, roles=dict(ROLES))
+    g.execute(ETHAN)
+    assert g.winner() is None
+    g.execute(JAMES)
+    assert g.winner() == "village"
+
+
+def test_bad_casts_are_refused():
+    for kw in (dict(werewolves=4), dict(werewolves=0), dict(seers=2), dict(names=("a", "a", "b", "c", "d"))):
+        with pytest.raises(ValueError):
+            Config(**kw).role_list()
+
+
+def test_log_shows_each_row_only_to_those_who_may_see_it(tmp_path):
+    log = knowledge.EventLog(tmp_path / "events.jsonl")
+    log.add("divine", JASON, [JASON], target=ETHAN, wolf=True)
+    log.add("whisper", ETHAN, [ETHAN, JAMES], text="Noah を狙おう")
+    log.at(1, "testimony")
+    log.add("thought", JASON, [JASON], source="inner", text="名乗るか迷う")
+    log.add("thought", JASON, [], source="probe", text="秘密の見立て")
+    log.add("speech", JASON, "all", form="testimony", text="おはよう")
+    seer, wolf, other = (knowledge.render(log.rows, p) for p in (JASON, JAMES, STEVE))
+    assert "Ethan は人狼だった" in seer and "名乗るか迷う" in seer and "狙おう" not in seer
+    assert "狙おう" in wolf and "占った" not in wolf and "迷う" not in wolf
+    assert other == "■ 1日目・会議・証言\nJason：おはよう"
+    assert "秘密の見立て" not in seer + wolf + other
+    assert [r["kind"] for r in knowledge.known(log.rows, JASON)] == ["divine", "speech"]       # 考えは「知っていた事実」に入れない
+    assert [r["seq"] for r in knowledge.known(log.rows, JASON, upto=2)] == [1]
+    assert knowledge.load(tmp_path / "events.jsonl") == log.rows
