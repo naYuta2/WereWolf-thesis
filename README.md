@@ -158,7 +158,7 @@ notepad .env
 | `summary.md` | 勝敗・票・見立ての当たり具合（AUC）・思考を取れた割合・人狼が役職に触れた発言の一覧 |
 | `g<シード>/thoughts.md` | **人ごと**の、内部の思考と行動の移り変わり |
 | `g<シード>/timeline.md` | **全員**の思考・発言・票を起きた順に並べたもの |
-| `g<シード>/thoughts.csv`・`beliefs.csv` | 思考の表・見立ての表（Excel で開ける） |
+| `g<シード>/thoughts.csv`・`beliefs.csv` | 思考の表（その番の発言と、選んだ相手も入る。要約が付かなかった番は `text` が空）・見立ての表（Excel で開ける） |
 | `g<シード>/events.jsonl` | 元の記録。全部の出来事を 1 行 1 件、起きた順に（`seq`）。形は `werewolf/knowledge.py` の先頭 |
 | `g<シード>/calls.jsonl` | LLM の呼び出し（呼びかけ・返事・トークン・時間・断られた種類）。思考・発言とは `call` でつながる |
 | `g<シード>/meta.json`・`result.json` | 配役・条件・プロンプトの版、勝敗・費用・エラー |

@@ -49,6 +49,8 @@ def _scores(d: dict) -> str:
 def thought_md(r: dict) -> str:
     d = r["data"]
     s, a = d["source"], ACTION_JA[d["action"]]
+    if s == "reasoning" and d["reasoning_kind"] == "none":
+        return f"**{SOURCE_JA[s]}**（{a}）付かなかった"
     if s == "reasoning":
         return f"**{SOURCE_JA[s]}**（{a}{'・要約' if d['reasoning_kind'] == 'summary' else ''}）\n{_quote(d['text'])}"
     if s == "probe":
@@ -144,12 +146,12 @@ def write_views(d: Path) -> None:
     (d / "thoughts.md").write_text("\n".join(L), encoding="utf-8")
 
     # 表
-    speech = {r["call"]: r["data"]["text"] for r in rows if r["kind"] == "speech"}
+    speech = {r["call"]: r["data"]["text"] for r in rows if r["kind"] in ("speech", "whisper")}
     _csv(d / "thoughts.csv", ["seq", "day", "phase", "started", "sec", "basis", "who", "role", "source", "action", "call",
-                              "text", "speech", "detail"],
+                              "text", "speech", "choice", "detail"],
          [[r["seq"], r["day"], r["phase"], x["started"], x["sec"], x["basis"], r["who"], roles[r["who"]], x["source"], x["action"],
-           r["call"], x["text"], speech.get(r["call"], ""),
-           json.dumps({k: v for k, v in x.items() if k not in ("source", "action", "text", "started", "sec", "basis")},
+           r["call"], x["text"], speech.get(r["call"], ""), x.get("choice", ""),
+           json.dumps({k: v for k, v in x.items() if k not in ("source", "action", "text", "started", "sec", "basis", "choice")},
                       ensure_ascii=False)]
           for r in rows if r["kind"] == "thought" for x in [r["data"]]])
     _csv(d / "beliefs.csv", ["seq", "day", "point", "observer", "observer_role", "target", "target_role", "p_wolf", "suspects_me"],
@@ -215,7 +217,7 @@ def write_summary(run_dir: Path) -> None:
                     crew = [t for v, t in d["votes"].items() if roles[v] not in WOLF_SIDE]
                     hit, tot = hit + sum(roles[t] == "werewolf" for t in crew), tot + len(crew)
                 elif x["kind"] == "thought":
-                    n_src[d["source"]] += 1
+                    n_src[d["source"]] += d.get("reasoning_kind") != "none"
                     if d["source"] == "probe" and roles[x["who"]] not in WOLF_SIDE:
                         a = auc(d["p_wolf"], x["who"], roles)
                         if a is not None:

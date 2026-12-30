@@ -122,6 +122,35 @@ def test_no_vote_on_the_first_day(tmp_path, cast):
     assert all("最初の会議の日だけは、投票も処刑もしない" in x for x in meta["systems"].values())
 
 
+@pytest.mark.parametrize("cast", ["6", "8"])
+def test_everyone_is_told_the_same_rules(tmp_path, cast):
+    """役職の決まりを本人だけが知っていると、本当のことを言っても疑われる"""
+    agents.warm(dataclasses.replace(Config(), **CASTS[cast]))
+    _, _, _, meta = game(tmp_path, **CASTS[cast])
+    common = {x.split("【この村で起きていること】")[1].split("【これまでの出来事の読み方】")[0] for x in meta["systems"].values()}
+    assert len(common) == 1
+    text = common.pop()
+    assert "占い師はこの夜にもう 1 人を占っている" in text and "必ず「人狼ではない」になる" in text
+    assert ("同じ人を 2 晩続けて守ることもできない" in text) == ("自分自身を守れない" in text) == (cast == "8")
+    assert ("狂人は、人数を数えるときは人間に入る" in text) == (cast == "6")
+
+
+def test_calls_without_a_summary_still_leave_a_row(tmp_path):
+    class Quiet(FakeLLM):
+        def ask(self, *a, who="", action="", **k):
+            r = super().ask(*a, who=who, action=action, **k)
+            return dataclasses.replace(r, reasoning="", reasoning_kind="") if who in ("Ethan", "Noah") else r
+    r = play.play_game(1000, Quiet(), tmp_path / "g1000", Config(inner=False))
+    rows = knowledge.load(tmp_path / "g1000" / "events.jsonl")
+    t = list(csv.DictReader((tmp_path / "g1000" / "thoughts.csv").open(encoding="utf-8-sig", newline="")))
+    said = {x["call"] for x in rows if x["kind"] in ("speech", "whisper")}
+    assert said <= {x["call"] for x in t if x["speech"]} and len({x["call"] for x in t}) == r["usage"]["calls"]
+    assert all(x["choice"] for x in t if x["action"] == "vote" and x["source"] == "reasoning")
+    assert "付かなかった" in (tmp_path / "g1000" / "thoughts.md").read_text(encoding="utf-8")
+    view.write_summary(tmp_path)
+    assert "（100%）" not in (tmp_path / "summary.md").read_text(encoding="utf-8").split("モデルの思考を取れたもの")[1].split("\n")[0]
+
+
 # ── 別枠の問いは試合に影響しない ──
 @pytest.mark.parametrize("replays", [False, True])
 def test_probes_and_self_reports_do_not_change_the_game(tmp_path, replays):

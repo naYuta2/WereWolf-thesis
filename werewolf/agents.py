@@ -203,8 +203,10 @@ class Agents:
             self.chats[t["who"]] += r.turn
             self.told[t["who"]] = t["basis"]
         meta = dict(action=t["action"], basis=t["basis"], started=r.started, sec=r.sec)
-        if r.reasoning:
-            self.log.add("thought", t["who"], [], t["call"], source="reasoning", reasoning_kind=r.reasoning_kind, text=r.reasoning, **meta)
+        if r.data and "target" in r.data:
+            meta["choice"] = r.data["target"]
+        if r.reasoning or r.data is not None:       # 要約が付かなかった番も、抜けたことが分かるように空の行を残す
+            self.log.add("thought", t["who"], [], t["call"], source="reasoning", reasoning_kind=r.reasoning_kind or "none", text=r.reasoning, **meta)
         if r.data is None:
             a, harmless = t["action"], t["action"] in HARMLESS
             self.errors.append(dict(base, error=r.error, refusal=r.refusal, harmless=harmless))
