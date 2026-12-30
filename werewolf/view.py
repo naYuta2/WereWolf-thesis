@@ -27,7 +27,7 @@ if str(HERE) not in sys.path:
 from engine import ROLE_JA  # noqa: E402
 from knowledge import PHASE_JA, load, votes_text  # noqa: E402
 
-SOURCE_JA = {"reasoning": "モデルの思考", "inner": "内心", "probe": "見立て", "self_report": "自己申告"}
+SOURCE_JA = {"reasoning": "モデルの思考", "inner": "内心", "bid": "挙手の理由", "probe": "見立て", "self_report": "自己申告"}
 ACTION_JA = {"whisper": "夜の相談", "attack": "襲撃", "divine": "占い", "guard": "護衛", "testimony": "証言", "bid": "挙手",
              "ask": "質疑", "answer": "回答", "summary": "総括", "vote": "投票", "probe": "見立て", "self_report": "自己申告"}
 POINT_JA = {"morning": "朝", "testimony": "証言のあと", "qa": "質疑のあと", "summary": "投票の前"}
@@ -59,7 +59,7 @@ def thought_md(r: dict) -> str:
                 f"隠し事：{'／'.join(d['hidden']) or 'なし'}\n{_quote('ねらい：' + d['text'])}")
     if d["action"] == "bid":
         to = f"→{d['to']}" if d["to"] != "なし" else ""
-        return f"**内心**（挙手：話したい度 {d['want']}{to}・{d['topic']}）\n{_quote(d['text'])}"
+        return f"**挙手の理由**（話したい度 {d['want']}{to}・{d['topic']}）\n{_quote(d['text'])}"
     return f"**{SOURCE_JA[s]}**（{a}）\n{_quote(d['text'])}"
 
 
@@ -188,10 +188,10 @@ def write_summary(run_dir: Path) -> None:
     for p in sorted(run_dir.glob("g*/result.json")):
         if ".incomplete" not in p.parent.name:
             games.append((p.parent.name, _json(p), _json(p.parent / "meta.json"), load(p.parent / "events.jsonl")))
-    ok = [g for g in games if not g[1]["errors"] and g[1]["winner"]]
+    ok = [g for g in games if g[1]["winner"] and all(e["harmless"] for e in g[1]["errors"])]
     L = [f"# まとめ（{run_dir.name}）", "",
-         f"終わった試合 {len(games)}。下の数字は、エラーがなく決着の付いた **{len(ok)} 試合**だけで数えた"
-         "（エラーの出た試合は、返事をくじで補っているため）。", ""]
+         f"終わった試合 {len(games)}。下の数字は、決着が付き、発言・投票・夜の行動にエラーのなかった **{len(ok)} 試合**だけで数えた"
+         "（エラーの出た試合は、発言が抜けたり、くじで補ったりしているため）。", ""]
     if games:
         L += ["| 試合 | 勝ち | 日数 | 処刑 | 襲撃 | 呼び出し | エラー | 費用 |", "|---|---|---|---|---|---|---|---|"]
         for name, r, _, _ in games:
@@ -240,6 +240,11 @@ def write_summary(run_dir: Path) -> None:
               "| 出どころ | 件数 |", "|---|---|"] + [f"| {SOURCE_JA[s]} | {n_src[s]} |" for s in SOURCE_JA]
         L += ["", f"## 人狼が役職に触れた発言（{len(talk)} 件）", "",
               "「占い師」「村人」などの言葉で拾っただけで、騙りかどうかは判定していない。読んで確かめるための一覧。", ""] + talk
+    refused = Counter((e["action"], e["refusal"]) for _, r, _, _ in games for e in r["errors"] if e["refusal"])
+    if refused:
+        L += ["", "## 断られた呼び出し", "", "安全のための仕組みか、モデル自身が返事を断ったもの（全部の試合）。種類の意味は "
+              "https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback 。", "", "| 番 | 種類 | 回数 |", "|---|---|---|"]
+        L += [f"| {ACTION_JA[a]} | {c} | {n} |" for (a, c), n in refused.most_common()]
     notes = sorted({n for _, _, m, _ in games for n in m.get("notes", [])})
     if notes:
         L += ["", "## 注意", ""] + [f"- {n}" for n in notes]

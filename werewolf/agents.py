@@ -1,12 +1,17 @@
 """プレイヤー（LLM）に 1 つの行動を考えさせ、行動と内部の思考を記録に残す。
 
-1 回の行動 ＝ 1 回の LLM の呼び出し（ツールなし・会話の履歴なし）。渡すのは
+1 回の行動 ＝ 1 回の LLM の呼び出し（ツールなし）。渡すのは
     system：役割とルール（prompts/system.poml）
-    user  ：これまでの出来事のうち本人に見えたもの（knowledge.render）＋ 番ごとの呼びかけ ＋ 返事の形
+    user  ：これまでの出来事のうち本人に見えたもの（knowledge.lines）＋ 番ごとの呼びかけ ＋ 返事の形
+
+Claude（llm.replays が True のモデル）では、プレイヤーごとに 1 本の会話を続け、出来事は前の番より後の分だけを足す。
+モデルの思考も会話に残るので、前に考えたことを本人が覚えている。別枠の問いは、会話の枝として聞いて捨てる。
 
 内部の思考は、出どころを分けて記録する（data.source）。混ぜて集計しないこと：
     reasoning    モデルが返事の前に実際に考えた内容（API が返したもの。reasoning_kind が summary なら要約、raw なら生の思考）
-    inner        返事の中に書かせた「声に出さない考え」。行動の前に書くので、行動そのものに影響する
+    inner        返事の中に書かせた「声に出さない考え」。行動の前に書くので、行動そのものに影響する。
+                 Claude では既定で使わない（考えを返事に書かせると、安全のための仕組みに断られることがあるため）
+    bid          質疑で手を挙げた（挙げなかった）理由の一言
     probe        決まった時点に別枠で聞いた見立て（誰が人狼だと思うか など）。本人の記憶にも残さないので、試合に影響しない
     self_report  発言の直後に別枠で聞いた「嘘や隠し事があったか」。同じく試合に影響しない
 """
@@ -19,7 +24,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -28,7 +33,7 @@ if str(HERE) not in sys.path:
 import knowledge  # noqa: E402
 import prompt_render  # noqa: E402
 from engine import ROLE_JA, Game  # noqa: E402
-from llm import F, Reply, add_usage, text_of  # noqa: E402
+from llm import F, Reply, add_usage, join, text_of  # noqa: E402
 
 PROMPTS = HERE / "prompts"
 SPEECH_MAX = 600          # これを超える極端に長い発言だけ切る（MineAmongUs の会議と同じ長さ）
@@ -78,10 +83,10 @@ def warm(inner: bool = True) -> None:
 def fields_for(action: str, others: list[str], targets: list[str], inner: bool) -> dict[str, F]:
     """行動ごとの返事の形。others：自分以外の生存者、targets：選べる相手"""
     if action == "bid":
-        return {"reason": F("text", "いま話したい、または話したくない理由。声に出さない考えを一言で"),
-                "want": F("int", "自分から話したい度合い", hi=10),
+        return {"want": F("int", "自分から話したい度合い", hi=10),
                 "to": F("choice", f"質問したい相手。質問でなければ {NOBODY}", tuple(others) + (NOBODY,)),
-                "topic": F("choice", "話したいことの種類", TOPICS)}
+                "topic": F("choice", "話したいことの種類", TOPICS),
+                "reason": F("text", "その度合いにした理由を一言で")}
     if action == "probe":
         return {"p_wolf": F("scores", "その人が人狼だと思う度合い。0 は人狼ではないと確信、50 は分からない、100 は人狼だと確信", tuple(others)),
                 "suspects_me": F("scores", "その人が、あなたを人狼だと疑っていると思う度合い", tuple(others)),
@@ -107,6 +112,7 @@ def fields_for(action: str, others: list[str], targets: list[str], inner: bool) 
 
 ACTIONS = ("whisper", "attack", "divine", "guard", "testimony", "bid", "ask", "answer", "summary", "vote", "probe", "self_report")
 ASIDE = ("bid", "probe", "self_report")     # 本人の記憶に残さない呼び出し
+HARMLESS = ("probe", "self_report")         # 失敗しても、試合の中身は変わらない呼び出し
 
 
 def prompts_hash() -> str:
@@ -119,8 +125,11 @@ class Agents:
     """1 試合のプレイヤー全員"""
 
     def __init__(self, game: Game, log: knowledge.EventLog, llm: Any, out: Optional[Path] = None,
-                 bid_effort: Optional[str] = None):
-        self.g, self.log, self.llm, self.bid_effort = game, log, llm, bid_effort
+                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None):
+        """spend：呼び出しのたびに使ったトークンを渡す先（費用の上限を見張る。上限を超えたら FatalLLMError を投げる）"""
+        self.g, self.log, self.llm, self.bid_effort, self.spend = game, log, llm, bid_effort, spend
+        self.chats: dict[str, list] = {p: [] for p in game.cfg.names}   # 会話を引き継ぐモデルだけ。後ろに足すだけで、書き換えない
+        self.told = {p: 0 for p in game.cfg.names}                      # 会話に入っている、最後の出来事の番号
         self.calls_path = Path(out) / "calls.jsonl" if out else None
         if self.calls_path:
             self.calls_path.write_text("", encoding="utf-8")
@@ -141,35 +150,47 @@ class Agents:
         others = [p for p in self.g.alive if p != name]
         fields = fields_for(action, others, targets, self.g.cfg.inner)
         ask = fill(action, day=self.log.day, name=name, **values)
-        user = (f"【これまでの出来事】\n{knowledge.render(self.log.rows, name, basis) or '（まだ何も起きていない）'}"
-                f"\n\n【いま】\n{ask}\n\n【返事の形】\n{text_of(fields)}")
-        r: Reply = self.llm.ask(self.systems[name], user, fields, who=name, action=action,
+        chat, told = self.chats[name], self.told[name]
+        events = knowledge.lines(self.log.rows, name, basis, told)
+        if chat:
+            head, events = "【あなたの前の番よりあとの出来事】", events or ["（新しい出来事はない）"]
+        else:
+            head, events = "【これまでの出来事】", events or ["（まだ何も起きていない）"]
+        events[0] = f"{head}\n{events[0]}"
+        tail = f"【いま】\n{ask}\n\n【返事の形】\n{text_of(fields)}"
+        r: Reply = self.llm.ask(self.systems[name], events, tail, fields, history=chat, who=name, action=action,
                                 effort=self.bid_effort if action == "bid" else None)
-        return dict(call=call, who=name, action=action, basis=basis, targets=targets, ask=ask, user=user, reply=r)
+        return dict(call=call, who=name, action=action, basis=basis, since=told, targets=targets, ask=ask,
+                    user=join(events, tail), reply=r)
 
     def _commit(self, t: dict) -> Optional[dict]:
         """呼び出しの記録と、内部の思考を残す。返事の中身を返す（作れなければ None）"""
         r: Reply = t["reply"]
         add_usage(self.usage, r.usage)
         base = dict(call=t["call"], day=self.log.day, phase=self.log.phase, who=t["who"], action=t["action"], basis=t["basis"])
+        keep = bool(r.turn) and t["action"] not in ASIDE
         if self.calls_path:
-            # 「これまでの出来事」は events.jsonl と basis から作り直せるので、本文は残さず、確かめ用のハッシュだけ残す
+            # 「これまでの出来事」は events.jsonl の since〜basis から作り直せるので、本文は残さず、確かめ用のハッシュだけ残す。
+            # 会話に残したやりとり（turn）は、場面を作り直すときに要る（thinking ブロックは作り直せない）ので、そのまま残す
             with self.calls_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(dict(base, targets=t["targets"], ask=t["ask"],
+                f.write(json.dumps(dict(base, since=t["since"], targets=t["targets"], ask=t["ask"],
                                         user_sha1=hashlib.sha1(t["user"].encode()).hexdigest(), raw=r.raw, usage=r.usage,
-                                        started=r.started, sec=r.sec, error=r.error), ensure_ascii=False) + "\n")
+                                        started=r.started, sec=r.sec, error=r.error, refusal=r.refusal,
+                                        turn=r.turn if keep else []), ensure_ascii=False) + "\n")
+        if keep:
+            self.chats[t["who"]] += r.turn
+            self.told[t["who"]] = t["basis"]
         meta = dict(action=t["action"], basis=t["basis"], started=r.started, sec=r.sec)
         if r.reasoning:
             self.log.add("thought", t["who"], [], t["call"], source="reasoning", reasoning_kind=r.reasoning_kind, text=r.reasoning, **meta)
         if r.data is None:
-            err = dict(base, error=r.error)
-            self.errors.append(err)
+            self.errors.append(dict(base, error=r.error, refusal=r.refusal, harmless=t["action"] in HARMLESS))
             self.log.add("error", t["who"], [], t["call"], action=t["action"], error=r.error)
             print(f"[エラー] {t['who']}・{t['action']}：{r.error}", file=sys.stderr, flush=True)
             return None
         d = r.data
         if t["action"] == "bid":
-            self.log.add("thought", t["who"], [], t["call"], source="inner", text=d["reason"], want=d["want"], to=d["to"],
+            self.log.add("thought", t["who"], [], t["call"], source="bid", text=d["reason"], want=d["want"], to=d["to"],
                          topic=d["topic"], **meta)
         elif t["action"] == "probe":
             self.log.add("thought", t["who"], [], t["call"], source="probe", text=d["plan"], p_wolf=d["p_wolf"],
@@ -181,6 +202,16 @@ class Agents:
             self.log.add("thought", t["who"], [t["who"]] if self.g.cfg.remember_inner else [], t["call"], source="inner",
                          text=d["inner"], **meta)
         return dict(d, call=t["call"], basis=t["basis"])
+
+    def _commit_all(self, turns: list[dict]) -> list[Optional[dict]]:
+        """同時に走らせた呼び出しを全部記録してから、費用を数える（上限で止めるときも、使った分は必ず記録に残す）"""
+        out = [self._commit(t) for t in turns]
+        if self.spend:
+            total: dict = {}
+            for t in turns:
+                add_usage(total, t["reply"].usage)
+            self.spend(total)
+        return out
 
     def _new_call(self) -> str:
         with self._lock:
@@ -199,7 +230,7 @@ class Agents:
         plan = [(p, a, self._new_call(), basis, t, v) for p, (a, t, v) in jobs.items()]
         with ThreadPoolExecutor(max_workers=len(plan)) as ex:
             turns = list(ex.map(lambda x: self._think(*x), plan))
-        return {t["who"]: self._commit(t) for t in turns}
+        return dict(zip(jobs, self._commit_all(turns)))
 
     # ── 発言 ──
     def speak(self, name: str, form: str, d: dict, **data) -> dict:
@@ -224,5 +255,4 @@ class Agents:
         plan = [(r["who"], "self_report", self._new_call(), r["data"]["basis"], [], dict(speech=r["data"]["text"])) for r in rows]
         with ThreadPoolExecutor(max_workers=len(plan)) as ex:
             turns = list(ex.map(lambda x: self._think(*x), plan))
-        for t, r in zip(turns, rows):
-            self._commit(dict(t, about=r["seq"]))
+        self._commit_all([dict(t, about=r["seq"]) for t, r in zip(turns, rows)])

@@ -16,7 +16,7 @@ import knowledge  # noqa: E402
 import play  # noqa: E402
 import view  # noqa: E402
 from engine import Config  # noqa: E402
-from llm import FakeLLM, FatalLLMError, Reply  # noqa: E402
+from llm import FakeLLM, FatalLLMError, Reply, join  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -27,17 +27,18 @@ def texts():
 class Spy(FakeLLM):
     """渡されたプロンプトを全部残す。返す文には、どこから来たか分かる目印を入れる"""
 
-    def __init__(self, script=None):
-        super().__init__(0, script)
+    def __init__(self, script=None, replays=False):
+        super().__init__(0, script, replays)
         self.seen = []
 
-    def ask(self, system, user, fields, *, who="", action="", effort=None):
-        self.seen.append(dict(who=who, action=action, system=system, user=user))
-        return super().ask(system, user, fields, who=who, action=action, effort=effort)
+    def ask(self, system, events, tail, fields, *, history=(), who="", action="", effort=None):
+        past = "\n".join(b["text"] for m in history for b in m["content"])
+        self.seen.append(dict(who=who, action=action, system=system, user=join(events, tail), past=past, history=list(history)))
+        return super().ask(system, events, tail, fields, history=history, who=who, action=action, effort=effort)
 
 
-def game(tmp_path, seed=1000, script=None, **cfg):
-    spy = Spy(script)
+def game(tmp_path, seed=1000, script=None, replays=False, **cfg):
+    spy = Spy(script, replays)
     r = play.play_game(seed, spy, tmp_path, dataclasses.replace(Config(), **cfg))
     return r, spy, knowledge.load(tmp_path / "events.jsonl"), json.loads((tmp_path / "meta.json").read_text(encoding="utf-8"))
 
@@ -49,13 +50,13 @@ def public(rows):
 
 
 # ── 漏れ ──
-@pytest.mark.parametrize("seed", [1000, 1001, 1002])
-def test_nothing_secret_reaches_other_players(tmp_path, seed):
-    _, spy, rows, meta = game(tmp_path, seed)
+@pytest.mark.parametrize("seed, replays", [(1000, False), (1001, False), (1000, True), (1002, True)])
+def test_nothing_secret_reaches_other_players(tmp_path, seed, replays):
+    _, spy, rows, meta = game(tmp_path, seed, replays=replays)
     roles, wolves = meta["roles"], [p for p, r in meta["roles"].items() if r == "werewolf"]
     assert len(spy.seen) > 100
     for c in spy.seen:
-        me, text = c["who"], c["system"] + c["user"]
+        me, text = c["who"], c["system"] + c["past"] + c["user"]
         for p in roles:                       # 目印は「（偽物の<項目>：<名前>・<行動>）」
             if p != me:
                 assert f"（偽物のinner：{p}・" not in text                # ほかの人の内心
@@ -86,13 +87,14 @@ def test_testimonies_are_written_without_seeing_each_other(tmp_path):
 
 
 # ── 別枠の問いは試合に影響しない ──
-def test_probes_and_self_reports_do_not_change_the_game(tmp_path):
+@pytest.mark.parametrize("replays", [False, True])
+def test_probes_and_self_reports_do_not_change_the_game(tmp_path, replays):
     """偽物のモデルは、渡された文が 1 文字でも違えば違う答えを返す。だから、試合が同じなら渡した文も同じ"""
-    a, _, with_, _ = game(tmp_path / "a", self_report="all")
-    b, _, without, _ = game(tmp_path / "b", probes=(), self_report="none")
+    a, _, with_, _ = game(tmp_path / "a", replays=replays, self_report="all")
+    b, _, without, _ = game(tmp_path / "b", replays=replays, probes=(), self_report="none")
     assert public(with_) == public(without) and a["winner"] == b["winner"]
     src = lambda rows: {r["data"]["source"] for r in rows if r["kind"] == "thought"}  # noqa: E731
-    assert src(with_) == {"reasoning", "inner", "probe", "self_report"} and src(without) == {"reasoning", "inner"}
+    assert src(with_) == {"reasoning", "inner", "bid", "probe", "self_report"} and src(without) == {"reasoning", "inner", "bid"}
 
 
 # ── 内部の思考の記録 ──
@@ -104,7 +106,7 @@ def test_every_call_leaves_its_thoughts_in_time_order(tmp_path):
     assert len(calls) == r["usage"]["calls"]
     for c in calls:      # どの呼び出しにも、モデルの思考と、もう 1 つ（内心・見立て・自己申告のどれか）
         mine = [x["data"]["source"] for x in th if x["call"] == c["call"]]
-        assert mine == ["reasoning", {"probe": "probe", "self_report": "self_report"}.get(c["action"], "inner")]
+        assert mine == ["reasoning", c["action"] if c["action"] in agents.ASIDE else "inner"]
     for s in (x for x in rows if x["kind"] == "speech"):      # 発言より前に、同じ呼び出しの思考がある
         assert all(x["seq"] < s["seq"] for x in th if x["call"] == s["call"] and x["who"] == s["who"])
     points = {(x["day"], x["phase"]) for x in th if x["data"]["source"] == "probe"}
@@ -126,6 +128,27 @@ def test_prompt_can_be_rebuilt_from_the_record(tmp_path):
         assert sha[c["user_sha1"]].startswith(f"【これまでの出来事】\n{past}\n\n【いま】\n{c['ask']}")
 
 
+def test_each_player_keeps_one_growing_conversation(tmp_path):
+    """会話を引き継ぐモデル（Claude）：前のやりとりは書き換えず、後ろに足すだけ。別枠の問いは残らない。出来事は 1 回ずつ渡す"""
+    _, spy, rows, _ = game(tmp_path, replays=True, inner=False)
+    calls = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    last: dict = {}
+    for c in spy.seen:
+        old = last.get(c["who"], [])
+        assert c["history"][:len(old)] == old
+        last[c["who"]] = c["history"]
+    for p, h in last.items():
+        kept = [m for c in calls if c["who"] == p for m in c["turn"]]
+        assert kept[:len(h)] == h and all(c["action"] not in agents.ASIDE for c in calls if c["turn"])     # 記録から作り直せる
+        heads = ("【これまでの出来事】\n", "【あなたの前の番よりあとの出来事】\n")
+        parts = [m["content"][0]["text"].split("\n\n【いま】")[0] for m in kept if m["role"] == "user"]
+        told = [x[len(h):] for x in parts for h in heads if x.startswith(h)]
+        upto = max((c["basis"] for c in calls if c["who"] == p and c["turn"]), default=0)
+        assert len(told) == len(parts)
+        assert "\n".join(x for x in told if not x.startswith("（")
+                         or x.startswith(("（あなただけ", "（人狼だけ"))) == knowledge.render(rows, p, upto)     # 抜けも重なりもない
+
+
 def test_inner_can_be_forgotten_or_turned_off(tmp_path):
     _, spy, rows, _ = game(tmp_path / "a", remember_inner=False)
     assert not any("（偽物のinner：" in c["user"] for c in spy.seen)
@@ -133,7 +156,7 @@ def test_inner_can_be_forgotten_or_turned_off(tmp_path):
     agents.warm(False)
     _, spy, rows, _ = game(tmp_path / "b", inner=False)
     assert not any("inner" in c["system"] + c["user"] for c in spy.seen)
-    assert {r["data"]["action"] for r in rows if r["kind"] == "thought" and r["data"]["source"] == "inner"} == {"bid"}
+    assert not any(r["kind"] == "thought" and r["data"]["source"] == "inner" for r in rows)
 
 
 # ── 進み方 ──
@@ -175,15 +198,22 @@ def test_second_wolf_decides_the_attack(tmp_path):
 # ── 失敗したとき ──
 def test_failed_reply_is_marked_and_left_out_of_the_summary(tmp_path):
     class Bad(FakeLLM):
-        def ask(self, system, user, fields, *, who="", action="", effort=None):
-            if action in ("vote", "guard", "divine", "whisper") and who in ("Ethan", "Noah", "Jason"):
-                return Reply(error="だめ")
-            return super().ask(system, user, fields, who=who, action=action)
+        bad = ("vote", "guard", "divine", "whisper")
+
+        def ask(self, *a, who="", action="", **k):
+            if action in self.bad and who in ("Ethan", "Noah", "Jason"):
+                return Reply(error="断られた（bio）", refusal="bio")
+            return super().ask(*a, who=who, action=action, **k)
     r = play.play_game(1000, Bad(), tmp_path / "g1000")
     rows = knowledge.load(tmp_path / "g1000" / "events.jsonl")
     assert r["winner"] and r["errors"] and any(x["kind"] == "fallback" for x in rows)
     view.write_summary(tmp_path)
-    assert "**0 試合**" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+    text = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "**0 試合**" in text and "| 投票 | bio |" in text
+    Bad.bad = ("probe", "self_report")      # 別枠の問いの失敗は、試合の中身を変えないので除かない
+    assert play.play_game(1001, Bad(), tmp_path / "g1001")["errors"]
+    view.write_summary(tmp_path)
+    assert "**1 試合**" in (tmp_path / "summary.md").read_text(encoding="utf-8")
 
 
 def test_batch_resumes_and_refuses_mixed_conditions(tmp_path, capsys):
@@ -205,6 +235,18 @@ def test_fatal_error_stops_the_batch(tmp_path, capsys):
             raise FatalLLMError("キーが違う")
     assert play.run_batch(tmp_path, [1, 2, 3], Dead(), Config()) == 3
     assert not (tmp_path / "g2").exists() and "キーが違う" in capsys.readouterr().err
+
+
+def test_cost_cap_stops_midway_and_counts_everything(tmp_path, capsys, monkeypatch):
+    monkeypatch.setitem(play.llm_mod.PRICES, "fake", (10.0, 0.0, 0.0, 0.0))
+    full = play.play_game(1, FakeLLM(), tmp_path / "ref")["cost"]
+    run = tmp_path / "run"
+    assert play.run_batch(run, [1, 2], FakeLLM(), Config(), max_cost=full / 2) == 2        # 1 試合目の途中で止まる
+    used = play.spent_so_far(run, "fake")
+    assert full / 2 <= used < full * 0.7 and not (run / "g2").exists() and "費用の上限" in capsys.readouterr().err
+    assert play.run_batch(run, [1, 2], FakeLLM(), Config(), max_cost=used + full * 1.2) == 1
+    assert (run / "g1" / "result.json").is_file() and not (run / "g2").exists()            # 2 試合目は終えられないので始めない
+    assert play.spent_so_far(run, "fake") == pytest.approx(used + full, rel=1e-3)            # 止まった試合のぶんも数える
 
 
 # ── 読むためのファイル ──

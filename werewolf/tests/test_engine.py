@@ -81,3 +81,16 @@ def test_log_shows_each_row_only_to_those_who_may_see_it(tmp_path):
     assert [r["kind"] for r in knowledge.known(log.rows, JASON)] == ["divine", "speech"]       # 考えは「知っていた事実」に入れない
     assert [r["seq"] for r in knowledge.known(log.rows, JASON, upto=2)] == [1]
     assert knowledge.load(tmp_path / "events.jsonl") == log.rows
+
+
+def test_lines_can_be_told_in_pieces():
+    log = knowledge.EventLog()
+    for day, phase, text in ((1, "testimony", "あ"), (1, "testimony", "い"), (1, "qa", "う"), (2, "testimony", "え")):
+        log.at(day, phase)
+        log.add("speech", JASON, "all", form="testimony", text=text)
+        log.add("divine", JASON, [JASON], target=ETHAN, wolf=True)
+    for me in (JASON, STEVE):
+        whole = knowledge.lines(log.rows, me)
+        for cut in range(9):
+            assert knowledge.lines(log.rows, me, cut) + knowledge.lines(log.rows, me, since=cut) == whole
+        assert "\n".join(whole) == knowledge.render(log.rows, me)

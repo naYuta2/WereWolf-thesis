@@ -1,6 +1,6 @@
 """テキスト人狼を回す（説明は README.md）。
 
-    python werewolf/play.py --name pilot --games 10 --model gpt-6-luna --max-cost 5     # 本物のモデル
+    python werewolf/play.py --name try --games 1 --model claude-sonnet-5-6 --max-cost 5   # 本物のモデル
     python werewolf/play.py --name flow --games 1 --fake                                # 偽物のモデル（流れの確認。API なし）
 
 同じ --name でもう一度打つと、終わった試合を飛ばして続きから回す。出力は werewolf/runs/<name>/g<シード>/ 。
@@ -16,7 +16,7 @@ import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -111,13 +111,14 @@ def vote(ag: agents.Agents, day: int) -> None:
     log.add("execution", None, "all", name=name, wolf=g.execute(name) if name else None)
 
 
-def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort: Optional[str] = None) -> dict:
+def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort: Optional[str] = None,
+              spend: Optional[Callable[[dict], None]] = None) -> dict:
     """1 試合を最後まで回し、記録を out に残す。結果（result.json の中身）を返す"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     g = Game(seed, cfg)
     log = knowledge.EventLog(out / "events.jsonl")
-    ag = agents.Agents(g, log, llm, out, bid_effort)
+    ag = agents.Agents(g, log, llm, out, bid_effort, spend)
     meta = dict(settings(llm, cfg, bid_effort), seed=seed, roles=g.roles, reasoning_summary=llm.summary,
                 started=knowledge.now(), systems=ag.systems)
     write_json(out / "meta.json", meta)
@@ -168,6 +169,15 @@ def check_same(run_dir: Path, new: dict) -> None:
             raise SystemExit(f"{p.parent} と条件が違う（{'・'.join(diff)}）。条件を替えるときは --name も替える")
 
 
+def spent_so_far(run_dir: Path, model: str) -> float:
+    """このフォルダで使った費用（終わった試合と、途中で止まった試合）"""
+    total: dict = {}
+    for p in run_dir.glob("g*/calls.jsonl"):
+        for x in p.read_text(encoding="utf-8").splitlines():
+            llm_mod.add_usage(total, json.loads(x)["usage"])
+    return llm_mod.cost(model, total) or 0.0
+
+
 def set_aside(d: Path) -> None:
     """途中で止まった試合のフォルダを、消さずに名前を変えてよける"""
     if d.exists():
@@ -180,24 +190,35 @@ def set_aside(d: Path) -> None:
 def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: int = 1, max_cost: Optional[float] = None,
               bid_effort: Optional[str] = None) -> int:
     """終わらなかった試合の数を返す"""
-    lock, stop = threading.Lock(), threading.Event()
+    lock, stop, running = threading.Lock(), threading.Event(), [0]
     check_same(run_dir, settings(llm, cfg, bid_effort))
     done = {s: json.loads(p.read_text(encoding="utf-8")) for s in seeds
             if (p := run_dir / f"g{s}" / "result.json").is_file()}
-    spent = [sum(r["cost"] or 0 for r in done.values())]
+    spent = [spent_so_far(run_dir, llm.model)]      # 途中で止まった試合のぶんも数える
+    costs = [r["cost"] or 0 for r in done.values()]
+
+    def spend(usage: dict) -> None:
+        with lock:
+            spent[0] += llm_mod.cost(llm.model, usage) or 0
+            if max_cost is not None and spent[0] >= max_cost:
+                raise llm_mod.FatalLLMError(f"費用の上限 ${max_cost} に達した（ここまで ${spent[0]:.2f}）")
     if done:
         print(f"終わっている {len(done)} 試合を飛ばす（ここまで ${spent[0]:.2f}）", flush=True)
 
     def one(seed: int) -> None:
         if stop.is_set():
             return
-        if max_cost is not None and spent[0] >= max_cost:
-            print(f"g{seed}：費用の上限 ${max_cost} に達したので始めない（ここまで ${spent[0]:.2f}）", flush=True)
-            return
+        with lock:      # これまでの試合の平均から見て、上限までに終えられないなら始めない（途中で止めると、その分が無駄になる）
+            need = sum(costs) / len(costs) if costs else 0
+            if max_cost is not None and spent[0] + need * (running[0] + 1) >= max_cost:
+                print(f"g{seed}：費用の上限 ${max_cost} までに終えられない見込みなので始めない"
+                      f"（ここまで ${spent[0]:.2f}・1 試合 ${need:.2f}）", flush=True)
+                return
+            running[0] += 1
         d = run_dir / f"g{seed}"
         set_aside(d)
         try:
-            r = play_game(seed, llm, d, cfg, bid_effort)
+            r = play_game(seed, llm, d, cfg, bid_effort, spend)
         except llm_mod.FatalLLMError as e:
             stop.set()
             print(f"g{seed}：続けられない誤りなので止める：{e}", file=sys.stderr, flush=True)
@@ -205,8 +226,11 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
         except Exception:  # noqa: BLE001  1 試合の失敗で、ほかの試合まで止めない
             print(f"g{seed}：失敗\n{traceback.format_exc()}", file=sys.stderr, flush=True)
             return
+        finally:
+            with lock:
+                running[0] -= 1
         with lock:
-            spent[0] += r["cost"] or 0
+            costs.append(r["cost"] or 0)
         who = {"village": "人間の勝ち", "werewolf": "人狼の勝ち", None: "決着なし"}[r["winner"]]
         money = "値段が不明" if r["cost"] is None else f"${r['cost']:.3f}（合計 ${spent[0]:.2f}）"
         print(f"g{seed}：{who}・{r['days']} 日・呼び出し {r['usage'].get('calls', 0)}・エラー {len(r['errors'])}・{money}", flush=True)
@@ -233,18 +257,22 @@ def main(argv=None) -> int:
     ap.add_argument("--games", type=int, default=1)
     ap.add_argument("--seed-base", type=int, default=1000, help="最初の試合のシード。条件を比べるときは同じ値にする")
     ap.add_argument("--workers", type=int, default=1, help="同時に回す試合の数")
-    ap.add_argument("--max-cost", type=float, help="費用（ドル）がこれに達したら、次の試合を始めない")
+    ap.add_argument("--max-cost", type=float, help="費用（ドル）の上限。達したら、試合の途中でも止める")
     ap.add_argument("--fake", action="store_true", help="偽物のモデル（API なし）")
-    ap.add_argument("--model", default="gpt-6-luna")
-    ap.add_argument("--base-url", help="OpenAI 互換の呼び出し口（手元の vLLM など）。省くと OpenAI")
-    ap.add_argument("--api-key-env", default="OPENAI_API_KEY", help="API キーの入った環境変数の名前")
-    ap.add_argument("--api", choices=("auto", "responses", "chat"), default="auto")
-    ap.add_argument("--effort", help="考える量（省くとモデルの既定）")
-    ap.add_argument("--bid-effort", default="low", help="話したい度を聞くときの考える量（none で指定しない）")
-    ap.add_argument("--reasoning-summary", choices=("auto", "concise", "detailed", "off"), default="auto",
-                    help="モデルの思考の要約（Responses API）")
-    ap.add_argument("--no-inner", action="store_true", help="内心（inner）を書かせない")
+    ap.add_argument("--model", default="claude-opus-5-6",
+                    help="claude- で始まれば Claude API、ほかは OpenAI か OpenAI 互換の呼び出し口")
+    ap.add_argument("--effort", help="考える量（low・medium・high・xhigh・max）。省くと、Claude は Fable が high・ほかが medium、"
+                    "OpenAI はモデルの既定")
+    ap.add_argument("--inner", choices=("auto", "on", "off"), default="auto",
+                    help="内心（inner）を書かせるか。auto なら、Claude では書かせない（断られることがあるため）")
     ap.add_argument("--forget-inner", action="store_true", help="前に書いた内心を、次の番で本人に見せない")
+    o = ap.add_argument_group("OpenAI と互換の呼び出し口だけ")
+    o.add_argument("--base-url", help="OpenAI 互換の呼び出し口（手元の vLLM など）。省くと OpenAI")
+    o.add_argument("--api-key-env", default="OPENAI_API_KEY", help="API キーの入った環境変数の名前")
+    o.add_argument("--api", choices=("auto", "responses", "chat"), default="auto")
+    o.add_argument("--bid-effort", default="low", help="話したい度を聞くときの考える量（none で指定しない）")
+    o.add_argument("--reasoning-summary", choices=("auto", "concise", "detailed", "off"), default="auto",
+                   help="モデルの思考の要約（Responses API）")
     ap.add_argument("--probes", default=",".join(Config.probes), help="別枠で見立てを聞く時点（コンマ区切り。none で聞かない）")
     ap.add_argument("--self-report", choices=("werewolf", "all", "none"), default=Config.self_report)
     ap.add_argument("--no-whisper", action="store_true", help="人狼どうしの夜の相談をなくす")
@@ -255,11 +283,21 @@ def main(argv=None) -> int:
     probes = () if a.probes == "none" else tuple(x for x in a.probes.split(",") if x)
     if bad := set(probes) - set(Config.probes):
         ap.error(f"--probes に知らない時点：{'・'.join(sorted(bad))}（{'・'.join(Config.probes)}）")
-    cfg = dataclasses.replace(Config(), inner=not a.no_inner, remember_inner=not a.forget_inner, probes=probes,
+    claude = a.model.startswith("claude-") and not a.base_url and not a.fake
+    inner = a.inner == "on" or (a.inner == "auto" and not claude)
+    if claude and inner:
+        print("[注意] Claude に内心を書かせると、断られて試合が崩れることがある（reasoning_extraction）", file=sys.stderr)
+    if a.max_cost is not None and not a.fake and a.model not in llm_mod.PRICES:
+        raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
+    cfg = dataclasses.replace(Config(), inner=inner, remember_inner=not a.forget_inner, probes=probes,
                               self_report=a.self_report, whisper=not a.no_whisper)
     bid_effort = None if a.bid_effort == "none" else a.bid_effort
     if a.fake:
         llm: Any = llm_mod.FakeLLM()
+    elif claude:
+        load_env(a.env_file)
+        llm = llm_mod.AnthropicLLM(a.model, a.effort or ("high" if "fable" in a.model else "medium"))
+        bid_effort = None           # 考える量を途中で変えると、会話のキャッシュが無効になる
     else:
         load_env(a.env_file)
         key = os.environ.get(a.api_key_env) or ("EMPTY" if a.base_url else None)
@@ -269,8 +307,6 @@ def main(argv=None) -> int:
                                 None if a.reasoning_summary == "off" else a.reasoning_summary)
         if llm.api == "chat":
             bid_effort = None       # 考える量を受け付けない呼び出し口があるため
-        if a.max_cost is not None and a.model not in llm_mod.PRICES:
-            raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
     agents.warm(cfg.inner)
     run_dir = RUNS / a.name
     run_dir.mkdir(parents=True, exist_ok=True)

@@ -106,13 +106,17 @@ def line(row: dict, me: str) -> str:
     raise ValueError(f"見せ方を決めていない出来事：{k}")
 
 
-def render(rows: list[dict], me: str, upto: Optional[int] = None) -> str:
-    """me から見た「これまでの出来事」。起きた順に並ぶので、番が進んでも前の部分は変わらない（プロンプトのキャッシュが効く）"""
+def lines(rows: list[dict], me: str, upto: Optional[int] = None, since: int = 0) -> list[str]:
+    """me から見た「これまでの出来事」を、1 件ずつの文にしたもの。since を渡すと、それより後の分だけ。
+    日と時間の見出しは、変わったところの文の前に付ける。起きた順に並ぶので、番が進んでも前の部分は変わらない（キャッシュが効く）"""
     out, head = [], None
     for r in known(rows, me, upto, thoughts=True):
         h = (r["day"], r["phase"])
-        if h != head:
-            out.append(f"■ {r['day']}日目・{PHASE_JA[r['phase']]}")
-            head = h
-        out.append(line(r, me))
-    return "\n".join(out)
+        if r["seq"] > since:
+            out.append((f"■ {r['day']}日目・{PHASE_JA[r['phase']]}\n" if h != head else "") + line(r, me))
+        head = h
+    return out
+
+
+def render(rows: list[dict], me: str, upto: Optional[int] = None) -> str:
+    return "\n".join(lines(rows, me, upto))

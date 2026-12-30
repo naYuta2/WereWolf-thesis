@@ -26,7 +26,7 @@ class Config:
     qa_threshold: float = 5.0     # 話したい度がこれ以上の人だけが話す
     whisper: bool = True          # 人狼どうしが夜に話せる
     # 内部の思考の記録（README.md）
-    inner: bool = True            # 行動のたびに、声に出さない考え（inner）を先に書かせる
+    inner: bool = True            # 行動のたびに、声に出さない考え（inner）を先に書かせる（Claude では play.py が False にする）
     remember_inner: bool = True   # 前に自分が考えたことを、次の番でも覚えている
     probes: tuple = ("morning", "testimony", "qa", "summary")   # 別枠で見立てを聞く時点（空なら聞かない）
     self_report: str = "werewolf"  # 発言のあとに「嘘や隠し事があったか」を別枠で聞く相手（werewolf・all・none）

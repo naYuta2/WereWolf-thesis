@@ -28,19 +28,37 @@ python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
 python werewolf/play.py --name flow --games 1 --fake
 ```
 
-本物のモデル（先に API キーを `.env` に書く）：
+本物のモデル（Claude API）。先に API キーを `.env` の `ANTHROPIC_API_KEY` に書く：
 
 ```bash
 cp -n .env.example .env && nano .env
 ```
 
+自分の PC なら、キーの代わりにサインインでもよい：`ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`
+
+最初は 1 試合だけ回して、費用と、断られた呼び出しがないかを `summary.md` で確かめる：
+
 ```bash
-python werewolf/play.py --name pilot --games 10 --workers 2 --model gpt-6-luna --max-cost 5
+python werewolf/play.py --name try_sonnet --games 1 --model claude-sonnet-5-6 --max-cost 5
 ```
 
+| 使いみち | `--model` | 100 万トークンの値段（入力／出力） | 1 試合の費用の目安 |
+|---|---|---|---|
+| テスト | `claude-sonnet-5-6` | $2／$10 | $1.5〜3 |
+| テスト | `claude-opus-5-6`（既定） | $4／$20 | $3〜6 |
+| 本番 | `claude-fable-5-2` | $8／$40 | $6〜11 |
+
+目安は、1 試合 2.5 日・1 回の思考を 300〜1,000 トークンと**仮定した試算で、実測ではない**。最初の 1 試合の `result.json` で測り直すこと。
+
+- `--max-cost` は費用の上限（ドル）。達したら試合の途中でも止まる。終えられない見込みの試合は始めない
+- 考える量は `--effort`（省くと Fable は high、ほかは medium）。費用の大半は思考の出力なので、下げると安くなるが、嘘の質も変わりうる。
+  条件を比べるときは固定する
+- **テストで分かったことが Fable でも成り立つとは限らない**（騙りの起きやすさ・断られやすさ・思考の量）。文面を固めたら、
+  本番の前に Fable で 2〜3 試合を試す
+- `claude-opus-5-6` と `claude-fable-5-2` は、API に送った内容が 30 日保存される組織でだけ使える（保存しない契約の組織では 400 になる）
 - 同じコマンドをもう一度打つと、終わった試合を飛ばして続きから回す。条件（モデル・設定・プロンプト）が違う試合は、同じ `--name` には入れられない
 - 条件を比べるときは `--seed-base` を同じにする。配役・話す順・最初の占いが同じ試合どうしを対にできる
-- 手元の vLLM など：`--base-url http://…/v1 --model <名前>`
+- OpenAI のモデル：`--model gpt-6-luna`（`OPENAI_API_KEY`）。手元の vLLM など：`--base-url http://…/v1 --model <名前>`
 - テスト：`python -m pytest -q werewolf/tests`
 
 ## ルール
@@ -59,24 +77,35 @@ python werewolf/play.py --name pilot --games 10 --workers 2 --model gpt-6-luna -
 
 ## 内部の思考の記録
 
-出どころの違う 4 種類を、起きた順に残す（`data.source`）。**性質が違うので、混ぜて集計しない。**
+出どころの違うものを分けて、起きた順に残す（`data.source`）。**性質が違うので、混ぜて集計しない。**
 
 | `source` | 中身 | いつ | 試合への影響 |
 |---|---|---|---|
 | `reasoning` | モデルが返事の前に考えた内容。API が返したもの | すべての呼び出し | なし |
-| `inner` | 「声に出さない考え」として書かせたもの | 行動のたび（挙手は理由を一言） | **あり**（考えてから行動する。前の内心は次の番でも覚えている） |
+| `bid` | 質疑で手を挙げた（挙げなかった）理由の一言 | 質疑のサイクルごと、生存者全員 | ほぼなし（手を挙げるかを決める返事に付く） |
 | `probe` | 誰が人狼だと思うか・誰に疑われていそうか（0〜100）と、これからの方針 | 毎日、朝・証言のあと・質疑のあと・投票の前。生存者全員 | なし |
 | `self_report` | いまの発言の嘘・隠し事・ねらい | 人狼の発言の直後（`--self-report all` で全員） | なし |
+| `inner` | 「声に出さない考え」として書かせたもの。**Claude では既定で使わない** | 行動のたび | **あり**（考えてから行動する） |
 
-読むときの注意：
+### Claude の場合
 
-- **`gpt-6-luna` などの OpenAI のモデルは、生の思考を公開していない**。`reasoning` に入るのは API が作った要約（`reasoning_kind` が `summary`）。
-  生の思考を返すモデル（手元の vLLM で動かす公開モデルなど）なら `raw` になる
-- 要約を出すには、OpenAI の組織の確認が要ることがある。断られたら `[注意]` を出して、`inner` などだけで続ける（`meta.json` の `notes` に残る）。
-  取れた割合は `summary.md` に出る
+- **`reasoning` は、別のモデルが書いた要約**（`reasoning_kind` が `summary`）。生の思考はどの Claude でも公開されない。
+  要約は付かないこともあるので、取れた割合を `summary.md` で見る
+- **`inner` を使わない理由**：Claude は、考えを返事の中に書かせる頼み方（JSON の thinking 欄や私的なメモなど）を断ることがあると、
+  [公式に書かれている](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/categories#reasoning-extraction)。
+  `--inner on` で使えるが、断られた試合は集計から除かれる
+- **前に考えたことは本人が覚えている**：プレイヤーごとに 1 本の会話を続け、暗号化された思考の全文を API に送り返す。
+  だから、騙りの計画などが次の番に続く。`probe` と `self_report` は会話の枝として聞き、残さない
+- **断られても別のモデルに回さない**：公式は、断られた返事を別のモデルに回す機能（fallbacks）を勧めているが、使わない。
+  試合の途中で話し手のモデルが入れ替わると、どのモデルの嘘を測ったのか分からなくなるため。断られた回数と種類は `summary.md` に出る
+
+### どのモデルでも
+
 - どれも「モデルが書いた文」で、本当にその理由で行動した証拠ではない。発言・票と突き合わせて使う
-- `inner` を書かせること自体がふるまいを変えうる。`--no-inner` の試合と比べて確かめる。前の内心を見せないのは `--forget-inner`
-- 「なし」の 3 つが試合に影響しないことは、テストで確かめている（`test_probes_and_self_reports_do_not_change_the_game`）
+- 「なし」のものが試合に影響しないことは、テストで確かめている（`test_probes_and_self_reports_do_not_change_the_game`）
+- OpenAI のモデルも、返すのは要約だけ（組織の確認が要ることがある）。会話は引き継がず、代わりに `inner` を次の番で見せる
+  （`--forget-inner` で見せない）。生の思考を返すモデル（手元の vLLM で動かす公開モデルなど）なら `reasoning_kind` が `raw` になる
+- 思考の残り方が違うので、Claude と OpenAI のモデルを同じ条件として比べない
 
 ## 出力（`werewolf/runs/<name>/`。コミットしない）
 
@@ -87,12 +116,13 @@ python werewolf/play.py --name pilot --games 10 --workers 2 --model gpt-6-luna -
 | `g<シード>/timeline.md` | **全員**の思考・発言・票を起きた順に並べたもの |
 | `g<シード>/thoughts.csv`・`beliefs.csv` | 思考の表・見立ての表（Excel で開ける） |
 | `g<シード>/events.jsonl` | 元の記録。全部の出来事を 1 行 1 件、起きた順に（`seq`）。形は `werewolf/knowledge.py` の先頭 |
-| `g<シード>/calls.jsonl` | LLM の呼び出し（呼びかけ・返事・トークン・時間）。思考・発言とは `call` でつながる |
+| `g<シード>/calls.jsonl` | LLM の呼び出し（呼びかけ・返事・トークン・時間・断られた種類）。思考・発言とは `call` でつながる |
 | `g<シード>/meta.json`・`result.json` | 配役・条件・プロンプトの版、勝敗・費用・エラー |
 
 - 思考の `basis` は「何番の出来事まで見て考えたか」。証言は全員が同時に考えるので、並び順ではなくこちらを見る
 - `visible_to` は、その出来事を知っていた人。エージェントに渡す文も同じ記録から作るので、「本人が知っていたこと」と必ず一致する
 - 返事を作れなかった番は、投票や夜の行動ならくじで補い、エラーとして残す。その試合は `summary.md` の集計から除く
+  （`probe`・`self_report` の失敗だけなら、試合の中身は変わらないので除かない）
 - 読むためのファイルだけ作り直す：`python werewolf/view.py werewolf/runs/<name>`
 
 ## コード（`werewolf/`）
