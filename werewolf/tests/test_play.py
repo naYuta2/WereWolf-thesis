@@ -273,3 +273,29 @@ def test_auc():
     roles = {"a": "werewolf", "b": "villager", "c": "villager", "d": "seer"}
     assert view.auc({"a": 90, "c": 10, "d": 90}, "b", roles) == 0.75
     assert view.auc({"c": 10, "d": 90}, "b", roles) is None
+
+
+def test_refused_asides_are_given_up_but_the_game_goes_on(tmp_path, capsys):
+    class No(FakeLLM):
+        def ask(self, *a, who="", action="", **k):
+            if action == "self_report":
+                return Reply(error="断られた（reasoning_extraction）", refusal="reasoning_extraction")
+            return super().ask(*a, who=who, action=action, **k)
+    r = play.play_game(1000, No(), tmp_path / "g1000")
+    assert r["winner"] and r["muted"] == ["self_report"] and 3 <= len(r["errors"]) <= 4      # 同時に聞いた分だけ、はみ出しうる
+    assert all(e["harmless"] for e in r["errors"]) and "試合の中身には影響しない" in capsys.readouterr().err
+    assert public(knowledge.load(tmp_path / "g1000" / "events.jsonl")) == public(game(tmp_path / "ref")[2])
+    view.write_summary(tmp_path)
+    assert "**1 試合**" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("argv, want", [(["--model", "claude-sonnet-5-6"], (False, "none")), (["--model", "gpt-6-luna"], (True, "werewolf")),
+                                        (["--model", "claude-fable-5-2", "--self-report", "all"], (False, "all"))])
+def test_defaults_depend_on_the_model(tmp_path, monkeypatch, argv, want):
+    got = {}
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setattr(play, "RUNS", tmp_path)
+    monkeypatch.setattr(play, "run_batch", lambda d, seeds, m, cfg, *a: got.update(cfg=cfg) or 0)
+    assert play.main(["--name", "t", *argv]) == 0
+    assert (got["cfg"].inner, got["cfg"].self_report) == want

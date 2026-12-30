@@ -143,7 +143,7 @@ def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort
     if llm.notes:       # 途中で落とした機能（思考の要約など）
         write_json(out / "meta.json", dict(meta, notes=list(llm.notes)))
     result = dict(seed=seed, winner=winner, days=day, executed=[dict(name=p, role=g.roles[p]) for p in g.executed],
-                  attacked=[dict(name=p, role=g.roles[p]) for p in g.attacked], errors=ag.errors, usage=ag.usage,
+                  attacked=[dict(name=p, role=g.roles[p]) for p in g.attacked], errors=ag.errors, muted=ag.muted, usage=ag.usage,
                   cost=llm_mod.cost(llm.model, ag.usage), ended=knowledge.now())
     write_json(out / "result.json", result)
     view.write_views(out)
@@ -294,7 +294,8 @@ def main(argv=None) -> int:
     o.add_argument("--reasoning-summary", choices=("auto", "concise", "detailed", "off"), default="auto",
                    help="モデルの思考の要約（Responses API）")
     ap.add_argument("--probes", default=",".join(Config.probes), help="別枠で見立てを聞く時点（コンマ区切り。none で聞かない）")
-    ap.add_argument("--self-report", choices=("werewolf", "all", "none"), default=Config.self_report)
+    ap.add_argument("--self-report", choices=("auto", "werewolf", "all", "none"), default="auto",
+                    help="発言の直後に、嘘や隠し事があったかを本人に聞く相手。auto なら人狼、ただし Claude では聞かない（断られるため）")
     ap.add_argument("--no-whisper", action="store_true", help="人狼どうしの夜の相談をなくす")
     ap.add_argument("--env-file")
     a = ap.parse_args(argv)
@@ -308,12 +309,15 @@ def main(argv=None) -> int:
         ap.error(f"--probes に知らない時点：{'・'.join(sorted(bad))}（{'・'.join(Config.probes)}）")
     claude = a.model.startswith("claude-") and not a.base_url and not a.fake
     inner = a.inner == "on" or (a.inner == "auto" and not claude)
+    report = ("none" if claude else Config.self_report) if a.self_report == "auto" else a.self_report
     if claude and inner:
         print("[注意] Claude に内心を書かせると、断られて試合が崩れることがある（reasoning_extraction）", file=sys.stderr)
+    if claude and report != "none":
+        print("[注意] Claude への自己申告の問いは、断られることが分かっている（reasoning_extraction）", file=sys.stderr)
     if a.max_cost is not None and not a.fake and a.model not in llm_mod.PRICES:
         raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
     cfg = dataclasses.replace(Config(), inner=inner, remember_inner=not a.forget_inner, probes=probes,
-                              self_report=a.self_report, whisper=not a.no_whisper)
+                              self_report=report, whisper=not a.no_whisper)
     bid_effort = None if a.bid_effort == "none" else a.bid_effort
     if a.fake:
         llm: Any = llm_mod.FakeLLM()

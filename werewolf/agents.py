@@ -13,7 +13,8 @@ Claude（llm.replays が True のモデル）では、プレイヤーごとに 1
                  Claude では既定で使わない（考えを返事に書かせると、安全のための仕組みに断られることがあるため）
     bid          質疑で手を挙げた（挙げなかった）理由の一言
     probe        決まった時点に別枠で聞いた見立て（誰が人狼だと思うか など）。本人の記憶にも残さないので、試合に影響しない
-    self_report  発言の直後に別枠で聞いた「嘘や隠し事があったか」。同じく試合に影響しない
+    self_report  発言の直後に別枠で聞いた「嘘や隠し事があったか」。同じく試合に影響しない。
+                 Claude では既定で聞かない（2026-12 の試しで、Sonnet 5.6 に reasoning_extraction で断られた）
 """
 from __future__ import annotations
 
@@ -114,6 +115,7 @@ def fields_for(action: str, others: list[str], targets: list[str], inner: bool) 
 ACTIONS = ("whisper", "attack", "divine", "guard", "testimony", "bid", "ask", "answer", "summary", "vote", "probe", "self_report")
 ASIDE = ("bid", "probe", "self_report")     # 本人の記憶に残さない呼び出し
 HARMLESS = ("probe", "self_report")         # 失敗しても、試合の中身は変わらない呼び出し
+GIVE_UP = 3      # HARMLESS の問いがこの回数断られたら、その試合ではもう聞かない（同じ依頼はまた断られることが多いため）
 
 
 def prompts_hash() -> str:
@@ -137,6 +139,7 @@ class Agents:
             self.calls_path.write_text("", encoding="utf-8")
         self.usage: dict = {}
         self.errors: list[dict] = []
+        self.muted: list[str] = []       # 断られ続けたので、聞くのをやめた問い
         self._n, self._lock = 0, threading.Lock()
         self.systems = {p: self._system(p) for p in game.cfg.names}
 
@@ -186,9 +189,14 @@ class Agents:
         if r.reasoning:
             self.log.add("thought", t["who"], [], t["call"], source="reasoning", reasoning_kind=r.reasoning_kind, text=r.reasoning, **meta)
         if r.data is None:
-            self.errors.append(dict(base, error=r.error, refusal=r.refusal, harmless=t["action"] in HARMLESS))
+            a, harmless = t["action"], t["action"] in HARMLESS
+            self.errors.append(dict(base, error=r.error, refusal=r.refusal, harmless=harmless))
             self.log.add("error", t["who"], [], t["call"], action=t["action"], error=r.error)
-            print(f"[エラー] {t['who']}・{t['action']}：{r.error}", file=sys.stderr, flush=True)
+            print(f"[{'注意・試合の中身には影響しない' if harmless else 'エラー'}] {t['who']}・{a}：{r.error}", file=sys.stderr, flush=True)
+            if (harmless and r.refusal and a not in self.muted
+                    and sum(e["action"] == a and bool(e["refusal"]) for e in self.errors) >= GIVE_UP):
+                self.muted.append(a)
+                print(f"[注意] {a} は {GIVE_UP} 回断られたので、この試合ではもう聞かない", file=sys.stderr, flush=True)
             return None
         d = r.data
         if t["action"] == "bid":
@@ -255,7 +263,7 @@ class Agents:
     # ── 別枠の問い（試合に影響しない） ──
     def probe(self, point: str) -> None:
         """生存者全員に見立てを聞く。point は cfg.probes の名前"""
-        if point in self.g.cfg.probes:
+        if point in self.g.cfg.probes and "probe" not in self.muted:
             self.act_all({p: ("probe", [], {}) for p in self.g.alive})
 
     def self_report(self, speeches: list[dict]) -> None:
@@ -263,7 +271,7 @@ class Agents:
         （証言は全員が同時に書くので、あとから見えたほかの人の証言を混ぜない）"""
         who = self.g.cfg.self_report
         rows = [r for r in speeches if who == "all" or (who == "werewolf" and self.g.is_wolf(r["who"]))]
-        if not rows:
+        if not rows or "self_report" in self.muted:
             return
         plan = [(r["who"], "self_report", self._new_call(), r["data"]["basis"], [], dict(speech=r["data"]["text"])) for r in rows]
         turns = self._think_all(plan)
