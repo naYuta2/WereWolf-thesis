@@ -65,7 +65,7 @@ def night(ag: agents.Agents, day: int) -> Optional[str]:
     if seer and g.divine_targets():
         jobs[seer] = ("divine", g.divine_targets(), {})
     if knight and g.guard_targets():
-        jobs[knight] = ("guard", g.guard_targets(), {})
+        jobs[knight] = ("guard", g.guard_targets(), dict(before=g.last_guard or ""))
     got, guard = ag.act_all(jobs), None
     for p, (action, targets, _) in jobs.items():
         t, call = pick(ag, p, action, targets, got[p]), (got[p] or {}).get("call")

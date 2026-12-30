@@ -70,11 +70,12 @@ def warm(inner: bool = True) -> None:
     """使うテンプレートを全部、先に展開しておく（書き間違いを、試合を始める前に見つける。試合の途中でも待たない）"""
     v = dict(day=1, name="x")
     jobs = [("system", dict(name="x", is_wolf=r == "werewolf", is_seer=r == "seer", is_knight=r == "knight",
-                            is_villager=r == "villager", mate="x" if r == "werewolf" else "", total=8, counts="x", inner=inner))
+                            is_villager=r == "villager", mate="x" if r == "werewolf" else "", total=8, counts="x", pace="x", inner=inner))
             for r in ROLE_JA]
     jobs += [("whisper", dict(v, mate="x", first=a, last=b)) for a in (True, False) for b in (True, False)]
-    jobs += [(t, v) for t in ("attack", "divine", "guard", "testimony", "probe")]
-    jobs += [("bid", dict(v, cycle=1, cycles=3, slots=4, questions=q)) for q in ("", "x")]
+    jobs += [(t, v) for t in ("attack", "divine", "probe")]
+    jobs += [("guard", dict(v, before=x)) for x in ("", "x")] + [("testimony", dict(v, first=x)) for x in (True, False)]
+    jobs += [("bid", dict(v, cycle=1, cycles=3, slots=4, least=5, questions=q)) for q in ("", "x")]
     jobs += [("ask", dict(v, cycle=1, cycles=3, questions=q)) for q in ("", "x")]
     jobs += [("answer", dict(v, asker="x", question="x")), ("summary", dict(v, left=1)), ("self_report", dict(v, speech="x"))]
     jobs += [("vote", dict(v, tied=t)) for t in ("", "x")]
@@ -147,14 +148,14 @@ class Agents:
         g, role = self.g, self.g.roles[name]
         n = {r: sum(1 for x in g.roles.values() if x == r) for r in ROLE_JA}
         return fill("system", name=name, is_wolf=role == "werewolf", is_seer=role == "seer", is_knight=role == "knight",
-                    is_villager=role == "villager", mate="、".join(g.mates(name)), total=len(g.roles),
+                    is_villager=role == "villager", mate="、".join(g.mates(name)), total=len(g.roles), pace=g.pace(),
                     counts="・".join(f"{ROLE_JA[r]} {k} 人" for r, k in n.items() if k), inner=g.cfg.inner)
 
     # ── 呼び出し ──
     def _think(self, name: str, action: str, call: str, basis: int, targets: list[str], values: dict) -> dict:
         others = [p for p in self.g.alive if p != name]
         fields = fields_for(action, others, targets, self.g.cfg.inner)
-        ask = fill(action, day=self.log.day, name=name, **values)
+        ask = f"{self.g.status()}\n\n{fill(action, day=self.log.day, name=name, **values)}"
         chat, told = self.chats[name], self.told[name]
         events = knowledge.lines(self.log.rows, name, basis, told)
         if chat:

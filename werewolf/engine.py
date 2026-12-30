@@ -87,6 +87,27 @@ class Game:
         """人狼の仲間（死んだ人も含む。人狼でなければ空）"""
         return [p for p in self.wolves(alive=False) if p != name] if self.is_wolf(name) else []
 
+    # ── 全員が知っていること（プロンプトに入れる文） ──
+    def status(self) -> str:
+        """いまの人数と、死んだ人。残っている人狼の数は、処刑の結果から全員が分かる"""
+        def names(xs: list) -> str:
+            return "、".join(xs) or "まだいない"
+        done = [f"{p}（{'人狼だった' if self.is_wolf(p) else '人狼ではなかった'}）" for p in self.executed]
+        return (f"生きている人：{names(self.alive)}（{len(self.alive)} 人。このうち人狼は {len(self.wolves())} 人）\n"
+                f"処刑された人：{names(done)}\n夜に襲われて死んだ人：{names(self.attacked)}")
+
+    def pace(self) -> str:
+        """人狼を一度も処刑できず、毎晩 1 人ずつ襲われたときの減り方"""
+        w = len(self.wolves(alive=False))
+        n, day, steps = len(self.cfg.names), 0, [str(len(self.cfg.names))]
+        while True:
+            day += 1
+            for when in ("昼", "夜"):
+                n -= 1
+                steps.append(str(n))
+                if w >= n - w:
+                    return f"{' → '.join(steps)} 人と減り、{day} 日目の{when}に人狼の勝ちが決まる"
+
     # ── 夜 ──
     def first_divine(self) -> Optional[str]:
         """0 日目の夜の占い：人狼ではない人の中からくじで 1 人（最初から人狼が分かる運をなくす）"""

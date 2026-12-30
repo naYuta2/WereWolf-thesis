@@ -94,3 +94,16 @@ def test_lines_can_be_told_in_pieces():
         for cut in range(9):
             assert knowledge.lines(log.rows, me, cut) + knowledge.lines(log.rows, me, since=cut) == whole
         assert "\n".join(whole) == knowledge.render(log.rows, me)
+
+
+def test_status_and_pace_tell_only_what_everyone_knows():
+    g = Game(0, roles=dict(ROLES))
+    assert "8 → 7 → 6 → 5 → 4 人と減り、2 日目の夜に" in g.pace()
+    assert g.status().splitlines()[1:] == ["処刑された人：まだいない", "夜に襲われて死んだ人：まだいない"]
+    g.execute(ETHAN)
+    g.resolve_night(JASON, None)
+    s = g.status()
+    assert "（6 人。このうち人狼は 1 人）" in s and "Ethan（人狼だった）" in s and "死んだ人：Jason" in s
+    assert not any(x in s for x in ("占い師", "騎士", "村人"))        # 襲われた人の役職は知らされない
+    five = Game(0, Config(names=NAMES[:5], werewolves=1))
+    assert "5 → 4 → 3 → 2 人と減り、2 日目の昼に" in five.pace()
