@@ -235,7 +235,7 @@ def test_question_answer_pass_and_runoff(tmp_path):
         if action == "vote":      # 1 日目は 4 対 4 → 決選投票でも 4 対 4
             two = ("Noah", "Steve")
             return dict(target=two[1] if who in ("Ethan", "James", "Jason", "Noah") else two[0])
-    _, _, rows, _ = game(tmp_path, script=script)
+    _, _, rows, _ = game(tmp_path, script=script, first_vote=True)
     qa = [r for r in rows if r["day"] == 1 and r["phase"] == "qa" and r["kind"] in ("speech", "pass")]
     for i, r in enumerate(qa):
         if r["kind"] == "speech" and r["data"]["form"] == "ask":
@@ -364,3 +364,12 @@ def test_defaults_depend_on_the_model(tmp_path, monkeypatch, argv, want):
     monkeypatch.setattr(play, "run_batch", lambda d, seeds, m, cfg, *a: got.update(cfg=cfg) or 0)
     assert play.main(["--name", "t", *argv]) == 0
     assert (got["cfg"].inner, got["cfg"].self_report) == want
+
+
+@pytest.mark.parametrize("argv, want", [([], False), (["--no-first-vote"], False), (["--first-vote"], True)])
+def test_first_day_vote_is_off_unless_asked(tmp_path, monkeypatch, argv, want):
+    got = {}
+    monkeypatch.setattr(play, "RUNS", tmp_path)
+    monkeypatch.setattr(play, "run_batch", lambda d, seeds, m, cfg, *a: got.update(cfg=cfg) or 0)
+    assert play.main(["--name", "t", "--fake", "--cast", "6", *argv]) == 0
+    assert got["cfg"].first_vote is want

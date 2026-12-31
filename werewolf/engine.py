@@ -23,7 +23,7 @@ class Config:
                                   # 人数を数えるときは人間に入る
     seers: int = 1
     knights: int = 1              # 残りは村人
-    first_vote: bool = True       # 最初の会議の日にも投票するか（False なら、その日は話し合いだけで夜になる）
+    first_vote: bool = False      # 最初の会議の日にも投票するか（False なら、その日は話し合いだけで夜になる）
     # 会議（質疑型。MineAmongUs の会議と同じ意味）
     qa_cycles: int = 3            # 質疑のサイクルの最大の数（0 で質疑なし）
     qa_max_per_player: int = 2    # 質疑で 1 人が話せる回数（回答とパスは数えない）
