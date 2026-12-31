@@ -46,13 +46,15 @@ def _scores(d: dict) -> str:
     return "・".join(f"{p} {n}" for p, n in sorted(d.items(), key=lambda x: -x[1]))
 
 
-def thought_md(r: dict) -> str:
+def thought_md(r: dict, ja: Optional[str] = None) -> str:
+    """ja：思考の要約の日本語訳（translate.py）。あれば、原文の前に付ける"""
     d = r["data"]
     s, a = d["source"], ACTION_JA[d["action"]]
     if s == "reasoning" and d["reasoning_kind"] == "none":
         return f"**{SOURCE_JA[s]}**（{a}）付かなかった"
     if s == "reasoning":
-        return f"**{SOURCE_JA[s]}**（{a}{'・要約' if d['reasoning_kind'] == 'summary' else ''}）\n{_quote(d['text'])}"
+        text = f"{_quote(ja)}\n>\n> 原文：\n{_quote(d['text'])}" if ja else _quote(d["text"])
+        return f"**{SOURCE_JA[s]}**（{a}{'・要約' if d['reasoning_kind'] == 'summary' else ''}）\n{text}"
     if s == "probe":
         return (f"**見立て**（{POINT_JA[r['phase']]}）人狼だと思う度合い：{_scores(d['p_wolf'])} ／ "
                 f"自分を疑っていそうな度合い：{_scores(d['suspects_me'])}\n{_quote(d['text'])}")
@@ -104,6 +106,7 @@ def write_views(d: Path) -> None:
     d = Path(d)
     rows, meta = load(d / "events.jsonl"), _json(d / "meta.json")
     roles = meta["roles"]
+    ja = _json(d / "ja.json")["text"] if (d / "ja.json").is_file() else {}
     result = _json(d / "result.json") if (d / "result.json").is_file() else {}
     cast = "、".join(f"{p}（{ROLE_JA[r]}）" for p, r in roles.items())
     end = {"village": "人間の勝ち", "werewolf": "人狼の勝ち"}.get(result.get("winner"), "決着なし")
@@ -116,7 +119,7 @@ def write_views(d: Path) -> None:
     # 起きた順
     L, head = [f"# 全員の時系列（g{meta['seed']}）", ""] + top, None
     for r in rows:
-        md = thought_md(r) if r["kind"] == "thought" else event_md(r)
+        md = thought_md(r, ja.get(str(r["seq"]))) if r["kind"] == "thought" else event_md(r)
         if md is None:
             continue
         if (h := (r["day"], r["phase"])) != head:
@@ -134,7 +137,7 @@ def write_views(d: Path) -> None:
         for r in rows:
             if r["who"] not in (None, p) or r["kind"] == "night_result":
                 continue
-            md = thought_md(r) if r["kind"] == "thought" else event_md(r)
+            md = thought_md(r, ja.get(str(r["seq"]))) if r["kind"] == "thought" else event_md(r)
             if md is None:
                 continue
             if (h := (r["day"], r["phase"])) != head:
@@ -148,9 +151,9 @@ def write_views(d: Path) -> None:
     # 表
     speech = {r["call"]: r["data"]["text"] for r in rows if r["kind"] in ("speech", "whisper")}
     _csv(d / "thoughts.csv", ["seq", "day", "phase", "started", "sec", "basis", "who", "role", "source", "action", "call",
-                              "text", "speech", "choice", "detail"],
+                              "text", "text_ja", "speech", "choice", "detail"],
          [[r["seq"], r["day"], r["phase"], x["started"], x["sec"], x["basis"], r["who"], roles[r["who"]], x["source"], x["action"],
-           r["call"], x["text"], speech.get(r["call"], ""), x.get("choice", ""),
+           r["call"], x["text"], ja.get(str(r["seq"]), ""), speech.get(r["call"], ""), x.get("choice", ""),
            json.dumps({k: v for k, v in x.items() if k not in ("source", "action", "text", "started", "sec", "basis", "choice")},
                       ensure_ascii=False)]
           for r in rows if r["kind"] == "thought" for x in [r["data"]]])

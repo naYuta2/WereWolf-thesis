@@ -203,3 +203,11 @@ def test_whole_game_over_http(api, tmp_path):
     assert "**モデルの思考**（証言・要約）\n> 役職を隠すか考えた。" in text and "**内心**" not in text
     view.write_summary(tmp_path)
     assert "モデルの思考を取れたもの" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+def test_translation_request(api):
+    """訳は、段落の改行を残した JSON で受け取る"""
+    import translate
+    api.replies.append(("end_turn", json.dumps({"t3": "私は人狼だ。\n\n黙っていよう。"}, ensure_ascii=False)))
+    r = api.llm("claude-haiku-5-5").ask(translate.SYSTEM, ["【t3】\nI'm the wolf.\n\nI'll stay quiet.\n"], "訳して", {"t3": F("prose", "t3 の日本語訳")})
+    assert r.data == {"t3": "私は人狼だ。\n\n黙っていよう。"} and "I'll stay quiet." in api.got[0]["messages"][0]["content"][0]["text"]

@@ -14,6 +14,7 @@ pytest.importorskip("poml")
 import agents  # noqa: E402
 import knowledge  # noqa: E402
 import play  # noqa: E402
+import translate  # noqa: E402
 import view  # noqa: E402
 from engine import CASTS, Config  # noqa: E402
 from llm import FakeLLM, FatalLLMError, Reply, join  # noqa: E402
@@ -362,7 +363,9 @@ def test_defaults_depend_on_the_model(tmp_path, monkeypatch, argv, want):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setattr(play, "RUNS", tmp_path)
     monkeypatch.setattr(play, "run_batch", lambda d, seeds, m, cfg, *a: got.update(cfg=cfg) or 0)
+    monkeypatch.setattr(play.translate, "make", lambda model: got.update(tr=model) or "tr")
     assert play.main(["--name", "t", *argv]) == 0
+    assert got.get("tr") == (translate.MODEL if argv[1].startswith("claude") else None)         # Claude の試合だけ、既定で訳す
     assert (got["cfg"].inner, got["cfg"].self_report) == want
 
 

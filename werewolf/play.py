@@ -27,7 +27,9 @@ import knowledge  # noqa: E402
 import live  # noqa: E402
 import llm as llm_mod  # noqa: E402
 import meeting  # noqa: E402
+import translate  # noqa: E402
 import view  # noqa: E402
+import viewer  # noqa: E402
 from engine import CASTS, Config, Game  # noqa: E402
 
 RUNS = HERE / "runs"
@@ -120,10 +122,11 @@ def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort
     g = Game(seed, cfg)
     screen = live.Live(show, g.roles, label)
     log = knowledge.EventLog(out / "events.jsonl", screen.event)
-    ag = agents.Agents(g, log, llm, out, bid_effort, spend, screen)
+    ag = agents.Agents(g, log, llm, out, bid_effort, spend)
     meta = dict(settings(llm, cfg, bid_effort), seed=seed, roles=g.roles, reasoning_summary=llm.summary,
                 started=knowledge.now(), systems=ag.systems)
     write_json(out / "meta.json", meta)
+    ag.watchers = (screen, viewer.Feed(out, meta, log))
     night(ag, 0)
     victim, winner, day = None, None, 0
     while winner is None and day < cfg.max_days:
@@ -148,6 +151,7 @@ def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort
                   cost=llm_mod.cost(llm.model, ag.usage), ended=knowledge.now())
     write_json(out / "result.json", result)
     view.write_views(out)
+    viewer.finish(out)
     return result
 
 
@@ -176,6 +180,7 @@ def half_views(d: Path) -> None:
     """途中で止まった試合も、そこまでを読めるようにする"""
     if (d / "meta.json").is_file():
         view.write_views(d)
+        viewer.finish(d)
 
 
 def spent_so_far(run_dir: Path, model: str) -> float:
@@ -184,7 +189,7 @@ def spent_so_far(run_dir: Path, model: str) -> float:
     for p in run_dir.glob("g*/calls.jsonl"):
         for x in p.read_text(encoding="utf-8").splitlines():
             llm_mod.add_usage(total, json.loads(x)["usage"])
-    return llm_mod.cost(model, total) or 0.0
+    return (llm_mod.cost(model, total) or 0.0) + sum(translate.read(p.parent)["cost"] or 0 for p in run_dir.glob("g*/ja.json"))
 
 
 def set_aside(d: Path) -> None:
@@ -194,21 +199,26 @@ def set_aside(d: Path) -> None:
         while (to := d.with_name(f"{d.name}.incomplete{n}")).exists():
             n += 1
         d.rename(to)
+        if (to / "meta.json").is_file():
+            viewer.publish(to)          # 名前が変わったので、ビュアーの記録も作り直す
 
 
 def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: int = 1, max_cost: Optional[float] = None,
-              bid_effort: Optional[str] = None, show: str = "off") -> int:
-    """終わらなかった試合の数を返す。Ctrl+C で止めると、いま待っている返事だけ受け取って終わる"""
+              bid_effort: Optional[str] = None, show: str = "off", translator: Any = None) -> int:
+    """translator：思考の日本語訳に使うモデル（None なら訳さない）。終わらなかった試合の数を返す。Ctrl+C で止めると、いま待っている返事だけ受け取って終わる"""
     lock, stop, running = threading.Lock(), threading.Event(), [0]
     check_same(run_dir, settings(llm, cfg, bid_effort))
     done = {s: json.loads(p.read_text(encoding="utf-8")) for s in seeds
             if (p := run_dir / f"g{s}" / "result.json").is_file()}
     spent = [spent_so_far(run_dir, llm.model)]      # 途中で止まった試合のぶんも数える
-    costs = [r["cost"] or 0 for r in done.values()]
+    costs = [(r["cost"] or 0) + (translate.read(run_dir / f"g{s}")["cost"] or 0) for s, r in done.items()]
 
     def spend(usage: dict) -> None:
+        pay(llm_mod.cost(llm.model, usage) or 0)
+
+    def pay(money: float) -> None:
         with lock:
-            spent[0] += llm_mod.cost(llm.model, usage) or 0
+            spent[0] += money
             if stop.is_set():
                 raise llm_mod.FatalLLMError("止めるように言われた")
             if max_cost is not None and spent[0] >= max_cost:
@@ -242,10 +252,20 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
         finally:
             with lock:
                 running[0] -= 1
+        extra = 0.0
+        if translator:      # 訳に失敗しても、試合の結果は残っている
+            try:
+                print(f"g{seed}：思考を日本語に訳している…", flush=True)
+                extra = translate.game(d, translator, pay)["cost"]
+            except llm_mod.FatalLLMError as e:
+                stop.set()
+                print(f"g{seed}：訳の途中で止めた：{e}", file=sys.stderr, flush=True)
+            except Exception:  # noqa: BLE001
+                print(f"g{seed}：訳せなかった\n{traceback.format_exc()}", file=sys.stderr, flush=True)
         with lock:
-            costs.append(r["cost"] or 0)
+            costs.append((r["cost"] or 0) + extra)
         who = {"village": "人間の勝ち", "werewolf": "人狼の勝ち", None: "決着なし"}[r["winner"]]
-        money = "値段が不明" if r["cost"] is None else f"${r['cost']:.3f}（合計 ${spent[0]:.2f}）"
+        money = "値段が不明" if r["cost"] is None else f"${r['cost']:.3f}{f' ＋ 訳 ${extra:.3f}' if extra else ''}（合計 ${spent[0]:.2f}）"
         print(f"g{seed}：{who}・{r['days']} 日・呼び出し {r['usage'].get('calls', 0)}・エラー {len(r['errors'])}・{money}", flush=True)
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
@@ -258,16 +278,6 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
                 print("\n止めている（いま待っている返事を受け取ったら終わる）", file=sys.stderr, flush=True)
     view.write_summary(run_dir)
     return sum(not (run_dir / f"g{s}" / "result.json").is_file() for s in seeds)
-
-
-def load_env(path: Optional[str]) -> None:
-    """API キーを .env から読む（省くとリポジトリの .env があれば読む）"""
-    p = Path(path) if path else HERE.parent / ".env"
-    if p.is_file():
-        from dotenv import load_dotenv
-        load_dotenv(p)
-    elif path:
-        raise SystemExit(f"{path} がない")
 
 
 def main(argv=None) -> int:
@@ -301,6 +311,9 @@ def main(argv=None) -> int:
     ap.add_argument("--probes", default=",".join(Config.probes), help="別枠で見立てを聞く時点（コンマ区切り。none で聞かない）")
     ap.add_argument("--self-report", choices=("auto", "werewolf", "all", "none"), default="auto",
                     help="発言の直後に、嘘や隠し事があったかを本人に聞く相手。auto なら人狼と狂人、ただし Claude では聞かない（断られるため）")
+    ap.add_argument("--translate", action=argparse.BooleanOptionalAction, default=None,
+                    help="試合のあとに、思考の要約（英語）を日本語に訳す（Claude の試合では既定で訳す）")
+    ap.add_argument("--translate-model", default=translate.MODEL)
     ap.add_argument("--no-whisper", action="store_true", help="人狼どうしの夜の相談をなくす")
     ap.add_argument("--env-file")
     a = ap.parse_args(argv)
@@ -327,11 +340,11 @@ def main(argv=None) -> int:
     if a.fake:
         llm: Any = llm_mod.FakeLLM()
     elif claude:
-        load_env(a.env_file)
+        llm_mod.load_env(a.env_file)
         llm = llm_mod.AnthropicLLM(a.model, a.effort or ("high" if "fable" in a.model else "medium"))
         bid_effort = None           # 考える量を途中で変えると、会話のキャッシュが無効になる
     else:
-        load_env(a.env_file)
+        llm_mod.load_env(a.env_file)
         key = os.environ.get(a.api_key_env) or ("EMPTY" if a.base_url else None)
         if not key:
             raise SystemExit(f"API キーがない（環境変数 {a.api_key_env} か .env）")
@@ -339,10 +352,15 @@ def main(argv=None) -> int:
                                 None if a.reasoning_summary == "off" else a.reasoning_summary)
         if llm.api == "chat":
             bid_effort = None       # 考える量を受け付けない呼び出し口があるため
+    translator = None
+    if a.translate or (a.translate is None and claude):
+        llm_mod.load_env(a.env_file)
+        translator = translate.make(a.translate_model)
     agents.warm(cfg)
     run_dir = RUNS / a.name
     run_dir.mkdir(parents=True, exist_ok=True)
-    left = run_batch(run_dir, list(range(a.seed_base, a.seed_base + a.games)), llm, cfg, a.workers, a.max_cost, bid_effort, a.log)
+    left = run_batch(run_dir, list(range(a.seed_base, a.seed_base + a.games)), llm, cfg, a.workers, a.max_cost, bid_effort, a.log, translator)
+    print(f"ビュアー：{HERE / 'viewer.html'}")
     print(f"まとめ：{run_dir / 'summary.md'}" + (f"（{left} 試合は終わっていない。同じコマンドで続きから回る）" if left else ""))
     return 1 if left else 0
 

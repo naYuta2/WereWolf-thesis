@@ -148,10 +148,10 @@ class Agents:
     """1 試合のプレイヤー全員"""
 
     def __init__(self, game: Game, log: knowledge.EventLog, llm: Any, out: Optional[Path] = None,
-                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None, live: Any = None):
+                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None, watchers: tuple = ()):
         """spend：呼び出しのたびに使ったトークンを渡す先（費用の上限を見張る。上限を超えたら FatalLLMError を投げる）。
-        live：途中経過を出す先（live.Live）"""
-        self.g, self.log, self.llm, self.bid_effort, self.spend, self.live = game, log, llm, bid_effort, spend, live
+        watchers：途中経過を渡す先（live.Live・viewer.Feed）。聞き始めに start、返事がそろったら done を呼ぶ"""
+        self.g, self.log, self.llm, self.bid_effort, self.spend, self.watchers = game, log, llm, bid_effort, spend, watchers
         self.chats: dict[str, list] = {p: [] for p in game.cfg.names}   # 会話を引き継ぐモデルだけ。後ろに足すだけで、書き換えない
         self.told = {p: 0 for p in game.cfg.names}                      # 会話に入っている、最後の出来事の番号
         self.calls_path = Path(out) / "calls.jsonl" if out else None
@@ -234,15 +234,16 @@ class Agents:
 
     def _think_all(self, plan: list[tuple]) -> list[dict]:
         t0 = time.time()
-        if self.live:
-            self.live.start(self.log.day, self.log.phase, plan[0][1], [p[0] for p in plan])
+        for w in self.watchers:
+            w.start(self.log.day, self.log.phase, plan[0][1], [p[0] for p in plan])
         with ThreadPoolExecutor(max_workers=len(plan)) as ex:
             turns = list(ex.map(lambda x: self._think(*x), plan))
-        if self.live:
+        if self.watchers:
             total = dict(self.usage)
             for t in turns:
                 add_usage(total, t["reply"].usage)
-            self.live.done(time.time() - t0, cost(self.llm.model, total))
+            for w in self.watchers:
+                w.done(time.time() - t0, cost(self.llm.model, total))
         return turns
 
     def _commit_all(self, turns: list[dict]) -> list[Optional[dict]]:

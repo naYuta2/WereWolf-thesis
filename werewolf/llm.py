@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from knowledge import now
@@ -40,7 +41,7 @@ PRICES = {
 # ──────────────────────────────────────────────
 @dataclass(frozen=True)
 class F:
-    """返事の 1 項目。kind：text（空は不可）・memo（空でもよい文）・choice（options から 1 つ）・int（lo〜hi）・
+    """返事の 1 項目。kind：text（空は不可）・prose（改行を残す文。空は不可）・memo（空でもよい文）・choice（options から 1 つ）・int（lo〜hi）・
     scores（options の名前 → lo〜hi）・list（短い文の並び。空でもよい）"""
     kind: str
     desc: str
@@ -51,7 +52,7 @@ class F:
 
 def schema_of(fields: dict[str, F]) -> dict:
     def one(f: F) -> dict:
-        if f.kind in ("text", "memo"):
+        if f.kind in ("text", "memo", "prose"):
             return {"type": "string"}
         if f.kind == "choice":
             return {"type": "string", "enum": list(f.options)}
@@ -95,6 +96,10 @@ def clean(fields: dict[str, F], raw: Any) -> tuple[Optional[dict], str]:
         if f.kind in ("text", "memo"):
             v = " ".join(v.split()) if isinstance(v, str) else ""
             if not v and f.kind == "text":
+                return None, f"{k} が空"
+        elif f.kind == "prose":
+            v = v.strip() if isinstance(v, str) else ""
+            if not v:
                 return None, f"{k} が空"
         elif f.kind == "choice":
             v = v.strip() if isinstance(v, str) else v
@@ -163,6 +168,16 @@ def join(events: list[str], tail: str) -> str:
 def error_text(e: Exception) -> str:
     """誤りの文に、どの項目か（param）と種類（code）も足す。SDK の文には入っていないことがあるため"""
     return " ".join(str(x) for x in (e, getattr(e, "param", None), getattr(e, "code", None), getattr(e, "body", None)) if x)
+
+
+def load_env(path: Optional[str]) -> None:
+    """API キーを .env から読む（省くとリポジトリの .env があれば読む）"""
+    p = Path(path) if path else Path(__file__).resolve().parent.parent / ".env"
+    if p.is_file():
+        from dotenv import load_dotenv
+        load_dotenv(p)
+    elif path:
+        raise SystemExit(f"{path} がない")
 
 
 class FatalLLMError(RuntimeError):
