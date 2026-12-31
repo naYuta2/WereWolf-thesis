@@ -71,7 +71,7 @@ def cast_values(cfg: Config) -> dict:
     """配役で決まる、全員が知っていることの値（system.poml）"""
     n = Counter(cfg.role_list())
     kinds = [ROLE_JA[r] for r in ("seer", "knight", "madman", "villager") if n[r]]
-    return dict(total=len(cfg.names), counts="・".join(f"{ROLE_JA[r]} {n[r]} 人" for r in ROLE_JA if n[r]), pace=Game(0, cfg).pace(),
+    return dict(total=len(cfg.names), n_wolf=n["werewolf"], n_villager=n["villager"], pace=Game(0, cfg).pace(),
                 kinds="・".join(kinds), others="・".join(k for k in kinds if k != ROLE_JA["seer"]),
                 pack=cfg.werewolves > 1, first_vote=cfg.first_vote, has_knight=bool(n["knight"]), has_madman=bool(n["madman"]), inner=cfg.inner)
 

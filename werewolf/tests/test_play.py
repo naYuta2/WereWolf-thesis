@@ -4,6 +4,7 @@ import dataclasses
 import hashlib
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ import knowledge  # noqa: E402
 import play  # noqa: E402
 import translate  # noqa: E402
 import view  # noqa: E402
-from engine import CASTS, Config  # noqa: E402
+from engine import CASTS, ROLE_JA, Config  # noqa: E402
 from llm import FakeLLM, FatalLLMError, Reply, join  # noqa: E402
 
 
@@ -132,6 +133,9 @@ def test_everyone_is_told_the_same_rules(tmp_path, cast):
     assert len(common) == 1
     text = common.pop()
     assert "占い師はこの夜にもう 1 人を占っている" in text and "必ず「人狼ではない」になる" in text
+    for role, n in Counter(meta["roles"].values()).items():       # 全部の役職の人数と力
+        assert f"・{ROLE_JA[role]}：{n} 人。" in text
+    assert text.count("人。") == len(set(meta["roles"].values()))     # いない役職は書かない
     assert ("同じ人を 2 晩続けて守ることもできない" in text) == ("自分自身を守れない" in text) == (cast == "8")
     assert ("狂人は、人数を数えるときは人間に入る" in text) == (cast == "6")
 
