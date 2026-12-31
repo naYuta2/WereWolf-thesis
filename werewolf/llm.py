@@ -48,6 +48,7 @@ class F:
     options: tuple = ()
     lo: int = 0
     hi: int = 100
+    strict: bool = False  # 計測用。範囲外・非整数を丸めず、配点の全項目が 0 なら受け付けない
 
 
 def schema_of(fields: dict[str, F]) -> dict:
@@ -86,6 +87,8 @@ def clean(fields: dict[str, F], raw: Any) -> tuple[Optional[dict], str]:
         return None, "JSON のオブジェクトではない"
 
     def num(v, f: F) -> Optional[int]:
+        if f.strict:
+            return v if type(v) is int and f.lo <= v <= f.hi else None
         try:
             return min(f.hi, max(f.lo, round(float(v))))
         except (TypeError, ValueError, OverflowError):
@@ -110,10 +113,16 @@ def clean(fields: dict[str, F], raw: Any) -> tuple[Optional[dict], str]:
             if v is None:
                 return None, f"{k} が整数ではない"
         elif f.kind == "scores":
+            if f.strict and (not isinstance(v, dict) or set(v) != set(f.options)):
+                return None, f"{k} の配点の項目が違う"
             v = {n: num((v or {}).get(n) if isinstance(v, dict) else None, f) for n in f.options}
             lost = [n for n, x in v.items() if x is None]
             if lost:
+                if f.strict:
+                    return None, f"{k} の {'・'.join(lost)} は {f.lo}〜{f.hi} の整数が必要"
                 return None, f"{k} に {'・'.join(lost)} の値がない"
+            if f.strict and not any(v.values()):
+                return None, f"{k} の配点がすべて 0"
         else:
             v = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
         out[k] = v

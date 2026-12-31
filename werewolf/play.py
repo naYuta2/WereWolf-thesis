@@ -139,6 +139,7 @@ def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort
         if day > 1:     # 1 日目の朝は、まだ誰も襲われていない
             log.add("morning", None, "all", victim=victim)
         ag.probe("morning")
+        ag.trace()
         meeting.run(ag, day)
         if g.votes_on(day):
             vote(ag, day)
@@ -169,7 +170,7 @@ def write_json(path: Path, data: Any) -> None:
 def settings(llm: Any, cfg: Config, bid_effort: Optional[str]) -> dict:
     """試合の条件。1 つのフォルダには、これが同じ試合だけを入れる"""
     return json.loads(json.dumps(dict(config=cfg.dump(), model=llm.model, api=llm.api, effort=llm.effort,
-                                      bid_effort=bid_effort, prompts=agents.prompts_hash(cfg.remember_matches))))
+                                      bid_effort=bid_effort, prompts=agents.prompts_hash(cfg.remember_matches, cfg.speech_trace))))
 
 
 def check_same(run_dir: Path, new: dict) -> None:
@@ -323,6 +324,8 @@ def main(argv=None) -> int:
     o.add_argument("--reasoning-summary", choices=("auto", "concise", "detailed", "off"), default="auto",
                    help="モデルの思考の要約（Responses API）")
     ap.add_argument("--probes", default=",".join(Config.probes), help="別枠で見立てを聞く時点（コンマ区切り。none で聞かない）")
+    ap.add_argument("--speech-trace", action="store_true",
+                    help="朝と各公開発言後に生存者全員の役職予測・欺瞞判定・投票意向を記録する（追加の呼び出しあり）")
     ap.add_argument("--self-report", choices=("auto", "werewolf", "all", "none"), default="auto",
                     help="発言の直後に、嘘や隠し事があったかを本人に聞く相手。auto なら人狼と狂人、ただし Claude では聞かない（断られるため）")
     ap.add_argument("--translate", action=argparse.BooleanOptionalAction, default=None,
@@ -351,7 +354,8 @@ def main(argv=None) -> int:
     if a.max_cost is not None and not a.fake and a.model not in llm_mod.PRICES:
         raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
     cfg = dataclasses.replace(Config(), **CASTS[a.cast], first_vote=a.first_vote, inner=inner, remember_inner=not a.forget_inner, probes=probes,
-                              self_report=report, whisper=not a.no_whisper, remember_matches=a.match_memory)
+                              self_report=report, whisper=not a.no_whisper, remember_matches=a.match_memory,
+                              speech_trace=a.speech_trace)
     bid_effort = None if a.bid_effort == "none" else a.bid_effort
     if a.fake:
         llm: Any = llm_mod.FakeLLM()

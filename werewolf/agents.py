@@ -13,6 +13,7 @@ Claude（llm.replays が True のモデル）では、プレイヤーごとに 1
                  Claude では既定で使わない（考えを返事に書かせると、安全のための仕組みに断られることがあるため）
     bid          質疑で手を挙げた（挙げなかった）理由の一言
     probe        決まった時点に別枠で聞いた見立て（誰が人狼だと思うか など）。本人の記憶にも残さないので、試合に影響しない
+    trace        朝と発言ごとの役職予測・欺瞞判定・投票意向。本人の記憶に残さない
     self_report  発言の直後に別枠で聞いた「嘘や隠し事があったか」。同じく試合に影響しない。
                  Claude では既定で聞かない（2026-12 の試しで、Sonnet 5.6 に reasoning_extraction で断られた）
 """
@@ -35,6 +36,7 @@ if str(HERE) not in sys.path:
 
 import knowledge  # noqa: E402
 import prompt_render  # noqa: E402
+import speech_trace  # noqa: E402
 from engine import ROLE_JA, Config, Game  # noqa: E402
 from llm import F, Reply, add_usage, cost, join, text_of  # noqa: E402
 
@@ -99,6 +101,8 @@ def warm(cfg: Config = Config()) -> None:
     jobs += [("ask", dict(v, cycle=1, cycles=3, questions=q)) for q in ("", "x")]
     jobs += [("answer", dict(v, asker="x", question="x")), ("self_report", dict(v, speech="x"))]
     jobs += [("vote", dict(v, tied=t)) for t in ("", "x")]
+    if cfg.speech_trace:
+        jobs += [("trace", dict(v, speaker=s, listener=listen)) for s, listen in (("", False), ("x", False), ("x", True))]
     if cfg.remember_matches:
         jobs.append((MATCH_MEMORY_PROMPT, dict(memories="x")))
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -136,15 +140,19 @@ def fields_for(action: str, others: list[str], targets: list[str], inner: bool, 
 
 
 ACTIONS = ("whisper", "attack", "divine", "guard", "testimony", "bid", "ask", "answer", "summary", "vote", "probe", "self_report")
-ASIDE = ("bid", "probe", "self_report")     # 本人の記憶に残さない呼び出し
-HARMLESS = ("probe", "self_report")         # 失敗しても、試合の中身は変わらない呼び出し
+ASIDE = ("bid", "probe", "self_report", "trace")     # 本人の記憶に残さない呼び出し
+HARMLESS = ("probe", "self_report", "trace")         # 失敗しても、試合の中身は変わらない呼び出し
 GIVE_UP = 3      # HARMLESS の問いがこの回数断られたら、その試合ではもう聞かない（同じ依頼はまた断られることが多いため）
 
 
-def prompts_hash(remember_matches: bool = False) -> str:
+def prompts_hash(remember_matches: bool = False, trace: bool = False) -> str:
     """プロンプトの版（.poml と返事の形の説明。1 文字でも変われば変わる）"""
     forms = "\n".join(text_of(fields_for(a, ["X"], ["X"], True)) for a in ACTIONS)
     exclude = () if remember_matches else (f"{MATCH_MEMORY_PROMPT}.poml",)
+    if trace:
+        forms += "\n" + speech_trace.forms()
+    else:
+        exclude += ("trace.poml",)
     return prompt_render.prompts_hash(PROMPTS, exclude=exclude) + "-" + hashlib.sha1(forms.encode()).hexdigest()[:6]
 
 
@@ -166,6 +174,7 @@ class Agents:
         self.errors: list[dict] = []
         self.muted: list[str] = []       # 断られ続けたので、聞くのをやめた問い
         self._n, self._lock = 0, threading.Lock()
+        self.role_kinds = tuple(dict.fromkeys(game.cfg.role_list()))
         self.systems = {p: self._system(p) for p in game.cfg.names}
         self.past_memories = {p: fill(MATCH_MEMORY_PROMPT, memories="\n\n".join(memories))
                               for p, memories in (past_matches or {}).items() if memories}
@@ -177,7 +186,10 @@ class Agents:
     # ── 呼び出し ──
     def _think(self, name: str, action: str, call: str, basis: int, targets: list[str], values: dict) -> dict:
         others = [p for p in self.g.alive if p != name]
-        fields = fields_for(action, others, targets, self.g.cfg.inner, self.g.votes_on(self.log.day))
+        if action == "trace":
+            fields = speech_trace.fields([p for p in self.g.cfg.names if p != name], self.role_kinds, others, values["listener"])
+        else:
+            fields = fields_for(action, others, targets, self.g.cfg.inner, self.g.votes_on(self.log.day))
         ask = f"{self.g.status()}\n\n{fill(action, day=self.log.day, name=name, **values)}"
         chat, told = self.chats[name], self.told[name]
         events = knowledge.lines(self.log.rows, name, basis, told)
@@ -216,6 +228,8 @@ class Agents:
             meta["choice"] = r.data["target"]
         if r.reasoning or r.data is not None:       # 要約が付かなかった番も、抜けたことが分かるように空の行を残す
             self.log.add("thought", t["who"], [], t["call"], source="reasoning", reasoning_kind=r.reasoning_kind or "none", text=r.reasoning, **meta)
+        if t["action"] == "trace":
+            self._trace_row(t["who"], t["speech"], t["call"], meta, r.data, "ok" if r.data is not None else "error")
         if r.data is None:
             a, harmless = t["action"], t["action"] in HARMLESS
             self.errors.append(dict(base, error=r.error, refusal=r.refusal, harmless=harmless))
@@ -287,9 +301,31 @@ class Agents:
         """できあがった発言を全員に流す"""
         text = d["speech"]
         text = text if len(text) <= SPEECH_MAX else text[:SPEECH_MAX - 1] + "…"
-        return self.log.add("speech", name, "all", d["call"], form=form, text=text, basis=d["basis"], **data)
+        row = self.log.add("speech", name, "all", d["call"], form=form, text=text, basis=d["basis"], **data)
+        self.trace(row)
+        return row
 
     # ── 別枠の問い（試合に影響しない） ──
+    def trace(self, speech: Optional[dict] = None) -> None:
+        """朝、または発言 1 件の公開直後。全員を同じ時点で測り、会話履歴に足さない。"""
+        if not self.g.cfg.speech_trace:
+            return
+        basis = self.log.last
+        if "trace" in self.muted:
+            meta = dict(action="trace", basis=basis, started=None, sec=None)
+            for p in self.g.alive:
+                self._trace_row(p, speech, None, meta, None, "muted")
+            return
+        speaker = speech["who"] if speech else ""
+        plan = [(p, "trace", self._new_call(), basis, [], dict(speaker=speaker, listener=bool(speaker) and p != speaker))
+                for p in self.g.alive]
+        self._commit_all([dict(t, speech=speech) for t in self._think_all(plan)])
+
+    def _trace_row(self, name, speech, call, meta, reply, status):
+        snapshot = speech_trace.snapshot(name, self.g.roles[name], self.g.cfg.names, self.role_kinds,
+                                         speech["who"] if speech else None, speech["seq"] if speech else None, reply, status)
+        self.log.add("thought", name, [], call, **meta, **snapshot)
+
     def probe(self, point: str) -> None:
         """生存者全員に見立てを聞く。point は cfg.probes の名前"""
         if point in self.g.cfg.probes and "probe" not in self.muted:

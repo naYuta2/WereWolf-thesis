@@ -36,6 +36,7 @@ class Config:
     self_report: str = "werewolf"  # 発言のあとに「嘘や隠し事があったか」を別枠で聞く相手（werewolf・all・none）
     max_days: int = 8             # 終わらないときの保険
     remember_matches: bool = False  # 同じ実験の試合をまたいで人物ごとに記憶を引き継ぐ
+    speech_trace: bool = False    # 朝と各公開発言の直後に生存者の見立てを計測する
 
     def role_list(self) -> list[str]:
         special = ["werewolf"] * self.werewolves + ["madman"] * self.madmen + ["seer"] * self.seers + ["knight"] * self.knights
@@ -50,6 +51,8 @@ class Config:
         values = asdict(self)
         if not self.remember_matches:  # これまでの記憶なしの実験を再開できるようにする
             del values["remember_matches"]
+        if not self.speech_trace:
+            del values["speech_trace"]
         return values
 
 

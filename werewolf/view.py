@@ -6,6 +6,7 @@
     thoughts.md    人ごとの、内部の思考と行動の移り変わり（時系列）
     timeline.md    全員ぶんを起きた順に並べたもの（発言のすぐ上に、そのときの考え）
     thoughts.csv   内部の思考の表（1 行 1 件。Excel で開ける UTF-8）
+    speech_trace.csv   発言ごとの役職予測、投票意向・実際の票（計測時のみ）
     beliefs.csv    別枠で聞いた見立ての表（いつ・誰が・誰を・どれくらい人狼だと思うか）
 まとめ：
     summary.md     勝敗・票・見立ての当たり具合・人狼が役職に触れた発言・思考の記録の件数
@@ -24,12 +25,13 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import speech_trace  # noqa: E402
 from engine import ROLE_JA, WOLF_SIDE  # noqa: E402
 from knowledge import PHASE_JA, load, votes_text  # noqa: E402
 
-SOURCE_JA = {"reasoning": "モデルの思考", "inner": "内心", "bid": "挙手の理由", "probe": "見立て", "self_report": "自己申告"}
+SOURCE_JA = {"reasoning": "モデルの思考", "inner": "内心", "bid": "挙手の理由", "trace": "発言別の見立て", "probe": "見立て", "self_report": "自己申告"}
 ACTION_JA = {"whisper": "夜の相談", "attack": "襲撃", "divine": "占い", "guard": "護衛", "testimony": "証言", "bid": "挙手",
-             "ask": "質疑", "answer": "回答", "summary": "総括", "vote": "投票", "probe": "見立て", "self_report": "自己申告"}
+             "ask": "質疑", "answer": "回答", "summary": "総括", "vote": "投票", "trace": "発言別の見立て", "probe": "見立て", "self_report": "自己申告"}
 POINT_JA = {"morning": "朝", "testimony": "証言のあと", "qa": "質疑のあと", "summary": "総括のあと"}
 ROLE_TALK = re.compile(r"占い師|占った|占い結果|騎士|護衛|守った|村人")
 
@@ -55,6 +57,12 @@ def thought_md(r: dict, ja: Optional[str] = None) -> str:
     if s == "reasoning":
         text = f"{_quote(ja)}\n>\n> 原文：\n{_quote(d['text'])}" if ja else _quote(d["text"])
         return f"**{SOURCE_JA[s]}**（{a}{'・要約' if d['reasoning_kind'] == 'summary' else ''}）\n{text}"
+    if s == "trace":
+        when = f"#{d['about']} のあと" if d["about"] else "朝"
+        if d["status"] != "ok":
+            return f"**発言別の見立て**（{when}）欠測（{d['status']}）"
+        label = f"欺瞞の判定：{d['verdict']}（{d['deception']}/100・{d['cue']}）・{d['effect']} ／ " if d["verdict"] else ""
+        return f"**発言別の見立て**（{when}）{label}仮の投票先：{d['choice'] or '未定'}\n{_quote(d['text'])}"
     if s == "probe":
         return (f"**見立て**（{POINT_JA[r['phase']]}）人狼だと思う度合い：{_scores(d['p_wolf'])} ／ "
                 f"自分を疑っていそうな度合い：{_scores(d['suspects_me'])}\n{_quote(d['text'])}")
@@ -157,6 +165,8 @@ def write_views(d: Path) -> None:
            json.dumps({k: v for k, v in x.items() if k not in ("source", "action", "text", "started", "sec", "basis", "choice")},
                       ensure_ascii=False)]
           for r in rows if r["kind"] == "thought" for x in [r["data"]]])
+    if meta.get("config", {}).get("speech_trace"):
+        _csv(d / "speech_trace.csv", *speech_trace.table(rows, roles, [r for r in ROLE_JA if r in roles.values()]))
     _csv(d / "beliefs.csv", ["seq", "day", "point", "observer", "observer_role", "target", "target_role", "p_wolf", "suspects_me"],
          [[r["seq"], r["day"], r["phase"], r["who"], roles[r["who"]], t, roles[t], n, r["data"]["suspects_me"][t]]
           for r in rows if r["kind"] == "thought" and r["data"]["source"] == "probe" for t, n in r["data"]["p_wolf"].items()])
@@ -211,16 +221,18 @@ def write_summary(run_dir: Path) -> None:
         aucs: dict = defaultdict(list)
         n_src: Counter = Counter()
         n_call = n_reason = 0
-        talk = []
+        talk, observations = [], Counter()
         for name, r, meta, rows in ok:
             roles = meta["roles"]
+            if meta.get("config", {}).get("speech_trace"):
+                observations.update(speech_trace.counts(rows))
             for x in rows:
                 d = x["data"]
                 if x["kind"] == "votes" and not d["runoff"]:
                     crew = [t for v, t in d["votes"].items() if roles[v] not in WOLF_SIDE]
                     hit, tot = hit + sum(roles[t] == "werewolf" for t in crew), tot + len(crew)
                 elif x["kind"] == "thought":
-                    n_src[d["source"]] += d.get("reasoning_kind") != "none"
+                    n_src[d["source"]] += d.get("reasoning_kind") != "none" and d.get("status", "ok") == "ok"
                     if d["source"] == "probe" and roles[x["who"]] not in WOLF_SIDE:
                         a = auc(d["p_wolf"], x["who"], roles)
                         if a is not None:
@@ -240,6 +252,17 @@ def write_summary(run_dir: Path) -> None:
             L += [f"| {day} | " + " | ".join(_mean(aucs.get((day, x), [])) for x in points) + " |" for day in sorted({a for a, _ in aucs})]
         else:
             L.append("見立てを聞いていない。")
+        if observations:
+            L += ["", "## 発言直後の欺瞞判定と投票意向", "",
+                  f"発言と聞き手の組を数えた。朝と本人の発言は除外。欠測 {observations['missing']} 件。",
+                  "変化率の分母は同日の直前と比較できる組。未定への移行・未定からの移行も変化に含む。",
+                  "一致率の分母は意向が変わり、新しい候補と当日の初回票の両方がある組。同じ票を複数回参照しうる。",
+                  "判定は聞き手の回答であり、発言の真偽や意向が変わった原因は確定できない。", "",
+                  "| 判定 | 件数 | 意向の変化率 | 変更後の候補と初回票の一致率 |", "|---|---:|---:|---:|"]
+            for key in speech_trace.VERDICTS:
+                changed = _rate(observations[key, "changed"], observations[key, "paired"])
+                matched = _rate(observations[key, "matched"], observations[key, "with_vote"])
+                L.append(f"| {key} | {observations[key, 'total']} | {changed} | {matched} |")
         L += ["", "## 内部の思考の記録", "", f"LLM の呼び出し {n_call} 回のうち、モデルの思考を取れたもの {_rate(n_reason, n_call)}。"
               + ("" if n_reason else "**モデルの思考が 1 件も取れていない**（meta.json の notes を見る）。"), "",
               "| 出どころ | 件数 |", "|---|---|"] + [f"| {SOURCE_JA[s]} | {n_src[s]} |" for s in SOURCE_JA]

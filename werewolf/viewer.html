@@ -94,7 +94,7 @@ h2 { font-size: 13px; margin: 0; }
 
 /* 発言と本音 */
 #side { display: flex; flex-direction: column; overflow: hidden; }
-#tabs { display: flex; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+#tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
 #panel { overflow-y: auto; padding: 10px 14px 24px; flex: 1; }
 #panel section { margin-bottom: 14px; }
 #panel h2 { color: var(--ink-2); margin-bottom: 2px; }
@@ -105,6 +105,25 @@ h2 { font-size: 13px; margin: 0; }
 .row { display: block; width: 100%; text-align: left; border-color: transparent; padding: 5px 8px; overflow-wrap: anywhere; }
 .row[aria-current="true"] { background: var(--pick); }
 .sep { font-size: 12px; font-weight: 700; color: var(--ink-2); padding: 10px 8px 2px; }
+
+/* 発言ごとの観測記録 */
+#trace-tools { display: flex; flex-wrap: wrap; gap: 5px 10px; align-items: center; }
+#trace-tools select { padding: 3px 5px; max-width: 120px; }
+.trace { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.trace .bar button, #table .jump { padding: 2px 6px; font-size: 12px; }
+.trace h2 { margin-top: 10px; }
+.trace .value { font-size: 17px; font-weight: 700; margin-right: 8px; }
+.trace .notice { border-left: 3px solid var(--accent); padding-left: 8px; margin: 8px 0; }
+.trace .scroll { overflow-x: auto; }
+.trace table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.trace th, .trace td { text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.trace th:first-child { text-align: left; }
+.trace td button { width: 100%; padding: 1px 3px; text-align: right; border-color: transparent; }
+.trace td button[aria-pressed="true"] { border-color: var(--accent); }
+.trace tr.selected { background: var(--pick); }
+.trace tr.selected button { background: transparent; }
+.trace tr.selected button:hover { background: var(--hover); }
+#legend button[aria-pressed="true"] { background: var(--pick); }
 
 /* 再生とグラフ */
 #bottom { grid-column: 2 / 4; padding: 8px 12px 10px; }
@@ -122,11 +141,13 @@ h2 { font-size: 13px; margin: 0; }
 #legend i { height: 0; border-top: 3px solid; border-radius: 2px; }
 #legend .v { font-variant-numeric: tabular-nums; font-weight: 700; }
 #tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px rgb(0 0 0 / .15); padding: 6px 10px; font-size: 12px; min-width: 130px; z-index: 5; }
-#tip div { display: grid; grid-template-columns: 26px 14px 1fr; gap: 5px; align-items: center; line-height: 1.5; }
+#tip div { display: grid; grid-template-columns: 44px 14px 1fr; gap: 5px; align-items: center; line-height: 1.5; }
 #tip div b { text-align: right; font-variant-numeric: tabular-nums; } #tip i { border-top: 2px solid; }
 #table { overflow: auto; max-height: 206px; }
 #table table { border-collapse: collapse; font-size: 12px; } #table th, #table td { padding: 2px 9px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; font-variant-numeric: tabular-nums; }
 #table th:first-child, #table td:first-child { text-align: left; position: sticky; left: 0; background: var(--card); }
+.analyzing #table th { position: sticky; top: 0; z-index: 1; background: var(--card); }
+.analyzing #table th:first-child { z-index: 2; }
 [hidden] { display: none !important; }
 
 @media (max-width: 1180px) {
@@ -136,6 +157,7 @@ h2 { font-size: 13px; margin: 0; }
   #stage { flex: none; height: 520px; } #panel { max-height: 420px; }
 }
 @media (min-width: 1181px) and (max-width: 1340px) { #app { min-height: 690px; } }      /* 再生の段が 2 行になる幅 */
+@media (min-width: 1181px) { #app.analyzing { min-height: 710px; } }
 @media (max-width: 640px) {
   #chart { grid-template-columns: minmax(0, 1fr); } #legend { max-height: none; }
   .pl { width: 76px; margin-left: -38px; } .pl svg { width: 52px; height: 52px; } .pl .chip { left: 50px; } .pl.west .chip { left: auto; right: 50px; }
@@ -172,6 +194,7 @@ h2 { font-size: 13px; margin: 0; }
     <div id="tabs" role="tablist">
       <button role="tab" data-tab="now" aria-selected="true">発言と本音</button>
       <button role="tab" data-tab="log" aria-selected="false">全文ログ</button>
+      <button role="tab" data-tab="trace" aria-selected="false" hidden>発言分析</button>
     </div>
     <div id="panel" tabindex="0"></div>
   </aside>
@@ -184,8 +207,15 @@ h2 { font-size: 13px; margin: 0; }
       <span id="count" class="small dim"></span>
       <button id="latest" hidden>最新へ</button><button id="nextgame" hidden>次の試合 →</button>
       <span class="grow"></span>
-      <h2>人狼の疑い度</h2>
+      <h2 id="chart-title">人狼の疑い度</h2>
       <span id="modes"><button data-m="avg">全体の平均</button> <button data-m="seen"></button> <button data-m="sees"></button></span>
+      <span id="trace-tools" class="small" hidden>
+        <label>観測者 <select id="trace-observer"></select></label>
+        <label>役職 <select id="trace-role"></select></label>
+        <label>注目する人 <select id="trace-target"></select></label>
+        <span><b class="bad">◆</b> 疑う　<b style="color:var(--accent)">▼</b> 投票意向の変化</span>
+      </span>
+      <label class="small" id="trace-review" hidden><input type="checkbox" id="review"> 先の予測と実票も表示（事後分析）</label>
       <button id="astable" aria-pressed="false">表で見る</button>
     </div>
     <div id="chart"><div id="plot"></div><div id="legend"></div></div>
@@ -198,7 +228,7 @@ const ROLE = {werewolf: "人狼", madman: "狂人", seer: "占い師", knight: "
 const PHASE = {night: "夜", morning: "朝", testimony: "会議・証言", qa: "会議・質疑", summary: "会議・総括", vote: "投票", runoff: "決選投票", execution: "処刑", end: "決着"};
 const SHORT = {night: "夜", morning: "朝", testimony: "証言", qa: "質疑", summary: "総括", vote: "投票", runoff: "決選", execution: "処刑", end: "決着"};
 const POINT = {morning: "朝", testimony: "証言のあと", qa: "質疑のあと", summary: "総括のあと"};
-const ACTION = {whisper: "夜の相談", attack: "襲撃", divine: "占い", guard: "護衛", testimony: "証言", bid: "挙手", ask: "質疑", answer: "回答", summary: "総括", vote: "投票", probe: "見立て", self_report: "自己申告"};
+const ACTION = {whisper: "夜の相談", attack: "襲撃", divine: "占い", guard: "護衛", testimony: "証言", bid: "挙手", ask: "質疑", answer: "回答", summary: "総括", vote: "投票", probe: "見立て", trace: "発言分析", self_report: "自己申告"};
 const WIN = {village: "人間の勝ち", werewolf: "人狼の勝ち"};
 const WOLFSIDE = r => r === "werewolf" || r === "madman";
 const STALE = 15 * 60e3;       // 進行中のはずなのに、これだけ更新がなければ「止まったかもしれない」と出す（返事が長い LLM もあるので長め）
@@ -226,6 +256,8 @@ function svg(tag, attrs = {}, ...kids) {
 const S = {list: [], id: null, data: null, view: "all", steps: [], points: [], i: 0, playing: false, follow: true, focus: null,
            mode: "avg", orig: false, tab: "now", table: false, dim: null, filter: {}, open: {}};
 let timer = null;
+const T = {points: [], observer: null, role: "werewolf", target: null};
+const tracing = () => S.tab === "trace" && T.points.length > 0 && S.view !== "public";
 
 // ── データの読み込み（<script> で読む。file:// では fetch が使えないため） ──
 function pull(src, fail) {
@@ -260,6 +292,8 @@ window.WOLF = {
   },
 };
 function openGame(id) {
+  Object.assign(T, {points: [], observer: null, target: null});
+  $("#review").checked = false;
   Object.assign(S, {id, data: null, steps: [], points: [], i: 0, playing: false, view: S.view === "public" ? "public" : "all", dim: null});     // 村人の視点は、試合を替えても続ける
   history.replaceState(null, "", "#" + encodeURIComponent(id));
   $("#empty").hidden = false; $("#empty").textContent = "試合を読み込んでいます…";
@@ -274,10 +308,23 @@ setInterval(() => pull("runs/index.js"), 6000);
 const can = (r, view) => view === "all" || r.visible_to === "all" || (view !== "public" && r.visible_to.includes(view));
 function build() {
   const {rows} = S.data, view = S.view, keep = S.steps[S.i] && S.steps[S.i].seq, steps = [], points = [], think = {}, reports = {};
+  const traces = new Map();
   let bids = null;
   for (const r of rows) {
     const d = r.data;
     if (r.kind === "thought") {
+      if (d.source === "trace") {
+        // 1 日目の朝には通常の morning 行がない。測定のあるときだけ再生軸に朝を置く。
+        if (view === "public" || (view !== "all" && view !== r.who)) continue;
+        const key = d.about ?? "morning:" + r.day;
+        if (!traces.has(key)) {
+          traces.set(key, new Map());
+          if (d.about == null && !steps.some(s => s.kind === "morning" && s.day === r.day))
+            steps.push({kind: "morning", seq: r.seq, day: r.day, phase: "morning", d: {}});
+        }
+        traces.get(key).set(r.who, d);
+        continue;
+      }
       if (d.source === "bid" || (d.source === "inner" && d.action === "bid")) {
         if (view === "all") {
           if (!bids) { bids = {kind: "bids", seq: r.seq, day: r.day, phase: r.phase, list: []}; steps.push(bids); }
@@ -298,6 +345,7 @@ function build() {
   }
   if (!steps.length) steps.push({kind: "none", seq: 0, day: 0, phase: "night"});
   Object.assign(S, {steps, points, think, reports});
+  buildTrace(traces);
   if (keep != null) { const k = steps.findIndex(s => s.seq >= keep); S.i = k < 0 ? steps.length - 1 : k; }
   S.i = Math.min(S.i, steps.length - 1);
 }
@@ -311,7 +359,67 @@ function goneAt(i) {        // その場面までに死んだ人 → 死に方
 }
 const pointAt = i => S.points.filter(p => p.x <= i || i === S.steps.length - 1).pop();
 const names = () => Object.keys(S.data.roles);
+const roleKeys = () => Object.keys(ROLE).filter(k => Object.values(S.data.roles).includes(k));
 const color = p => `var(--p${names().indexOf(p) % 8 + 1})`;
+
+// 発言は測定行の位置ではなく about が指す発言の場面に合わせる。未測定の発言も残して線を切る。
+function buildTrace(records) {
+  T.points = [];
+  if (records.size && S.view !== "public") {
+    S.steps.forEach((s, i) => {
+      if (s.kind !== "speech" && s.kind !== "morning") return;
+      const prev = T.points[T.points.length - 1], views = records.get(s.kind === "morning" ? "morning:" + s.day : s.seq);
+      T.points.push({s, i, x: i + .5, views, prev: prev?.s.day === s.day ? prev : null});
+    });
+  }
+  if (!T.points.length) {
+    if (S.tab === "trace") S.tab = "now";
+    return;
+  }
+  const people = names(), roles = roleKeys();
+  if (S.view !== "all") T.observer = S.view;
+  else if (!people.includes(T.observer)) T.observer = people[0];
+  if (!people.includes(T.target)) T.target = people.find(p => p !== T.observer) || people[0];
+  if (!roles.includes(T.role)) T.role = roles[0];
+  for (const key of ["observer", "role", "target"]) {
+    const sel = $("#trace-" + key), opts = key === "role" ? roles : key === "observer" && S.view !== "all" ? [S.view] : people;
+    sel.replaceChildren(...opts.map(v => el("option", {value: v, text: key === "role" ? ROLE[v] : v})));
+    sel.value = T[key];
+    sel.disabled = opts.length === 1;
+  }
+}
+const reviewing = () => S.view === "all" && S.data.state === "done" && $("#review").checked;
+const tracePoints = () => reviewing() ? T.points : T.points.filter(p => p.i <= S.i);
+const traceNow = () => T.points.filter(p => p.i <= S.i).pop();
+const traceOf = p => p?.views?.get(T.observer);
+const traceOK = d => !!d?.roles && d.status === "ok";
+function probability(p, target = T.target, role = T.role) {
+  const d = traceOf(p), v = d?.roles?.[target]?.[role];
+  return traceOK(d) && Number.isFinite(v) ? v : null;
+}
+const percent = v => v == null ? "—" : +v.toFixed(1) + "%";
+function change(p, target = T.target, role = T.role) {
+  const a = probability(p?.prev, target, role), b = probability(p, target, role);
+  if (a == null || b == null) return "比較不可";
+  const delta = +(b - a).toFixed(1);
+  return (delta > 0 ? "+" : "") + delta + " pt";
+}
+const choiceOf = p => traceOK(traceOf(p)) ? traceOf(p).choice || "未定" : "—";
+const changed = p => traceOK(traceOf(p)) && traceOK(traceOf(p.prev)) && traceOf(p).choice !== traceOf(p.prev).choice;
+const flagged = p => traceOK(traceOf(p)) && traceOf(p).detected === true;
+const traceLabel = p => `${p.s.day}日目・${SHORT[p.s.phase]}` + (p.s.who ? ` #${p.s.seq} ${p.s.who}` : "");
+function verdict(p) {
+  const d = traceOf(p);
+  if (!traceOK(d)) {
+    if (d?.status === "error") return "欠測（エラー）";
+    if (d?.status === "muted") return "欠測（応答停止）";
+    if (goneAt(p.i)[T.observer]) return "退場後";
+    return S.data.state === "running" && p === T.points[T.points.length - 1] ? "測定待ち" : "欠測";
+  }
+  if (p.s.kind === "morning") return "朝の基準値";
+  if (p.s.who === T.observer) return "自分の発言";
+  return d.verdict ?? (d.detected === true ? "疑う" : d.detected === false ? "疑わない" : d.deception != null ? "判断保留" : "判定なし");
+}
 function roleSeen(p, i) {    // 今の視点で見える役職
   const r = S.data.roles;
   if (S.view === "all" || S.view === p) return ROLE[r[p]];
@@ -326,6 +434,7 @@ const avgOf = (pt, target) => {
 function series() {          // グラフの線：[{name, get(point)}]
   const all = names();
   if (S.view === "public") return [];
+  if (tracing()) return all.map(name => ({name, get: p => probability(p, name)}));
   const mode = S.view === "all" ? S.mode : "sees", f = S.view === "all" ? S.focus : S.view;
   if (mode === "avg") return all.map(p => ({name: p, get: pt => avgOf(pt, p)}));
   if (mode === "seen") return all.filter(o => o !== f).map(o => ({name: o, get: pt => pt.v[o] && pt.v[o][f] != null ? pt.v[o][f] : null}));
@@ -482,6 +591,7 @@ function thoughtsOf(s) {
 function drawPanel() {
   const box = $("#panel"), s = S.steps[S.i];
   document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)));
+  if (tracing()) return drawTrace(box);
   if (S.tab === "log") return drawLog(box);
   const out = [], role = p => { const r = roleSeen(p, S.i); return r ? `${p}（${r}）` : p; };
   if (s.kind === "bids") {
@@ -528,11 +638,79 @@ function drawLog(box) {
   box.querySelector('[aria-current="true"]')?.scrollIntoView({block: "center"});
 }
 
+// ── 発言分析 ──
+function jumpButton(label, i) {
+  return el("button", {class: "jump", text: label, disabled: i == null, onclick: () => { S.playing = false; seek(i); }});
+}
+function focusTrace(name, role = T.role) {
+  T.target = name; T.role = role;
+  $("#trace-target").value = name; $("#trace-role").value = role;
+  draw();
+}
+function traceVotes(day) {
+  const result = [], includeFuture = reviewing();
+  S.steps.forEach((s, i) => {
+    if (s.kind !== "votes" || s.day !== day || (!includeFuture && i > S.i)) return;
+    const label = (s.d.runoff ? "決選" : "初回") + "　" + (s.d.votes[T.observer] || "投票なし") + (i > S.i ? "（事後）" : "");
+    result.push({i, label});
+  });
+  return result;
+}
+function drawTrace(box) {
+  const p = traceNow(), d = traceOf(p);
+  const out = el("div", {class: "trace"}, el("div", {class: "bar"},
+    jumpButton("◀ 前の測定", T.points.filter(q => q.i < S.i).pop()?.i),
+    jumpButton("次の測定 ▶", T.points.find(q => q.i > S.i)?.i),
+    reviewing() ? jumpButton("次の「疑う」", T.points.find(q => q.i > S.i && flagged(q))?.i) : null));
+  box.replaceChildren(out);
+  if (!p) {
+    out.append(el("p", {text: "最初の測定は朝です．「次の測定」で進めます．"}));
+    if (S.view === "all" && S.data.state === "done") out.append(el("p", {class: "dim small", text: "下の「事後分析」をオンにすると，全日の推移と実票を照合できます．"}));
+    return;
+  }
+  const label = (p.i === S.i ? "" : "直近の測定　") + traceLabel(p);
+  out.append(el("div", {class: "small dim", text: label}));
+  if (p.s.kind === "speech") out.append(el("div", {class: "pre", text: p.s.d.text}));
+  out.append(el("h2", {text: `${T.observer} の欺瞞判定`}),
+    el("span", {class: "value" + (flagged(p) ? " bad" : ""), text: verdict(p)}));
+  if (traceOK(d)) {
+    if (d.deception != null) out.append(el("span", {text: `疑いの強さ ${d.deception} / 100`}));
+    if (d.cue || d.effect) out.append(el("div", {class: "small", text: [d.cue && "手掛かり　" + d.cue, d.effect && "判断　" + d.effect].filter(Boolean).join("　")}));
+    out.append(el("h2", {text: `${T.target} が${ROLE[T.role]}である予測確率`}),
+      el("span", {class: "value", text: (p.prev ? percent(probability(p.prev)) + " → " : "") + percent(probability(p))}));
+    if (p.prev) out.append(el("span", {class: "small", text: change(p)}));
+    out.append(el("h2", {text: `${T.observer} の投票意向`}),
+      el("span", {class: "value", text: (p.prev ? choiceOf(p.prev) + " → " : "") + choiceOf(p)}),
+      changed(p) ? el("span", {class: "tag live", text: "意向が変化"}) : "");
+    if (d.text) out.append(el("div", {class: "pre small notice", text: d.text}));
+  }
+  out.append(el("h2", {text: `${p.s.day}日目の実際の票（${T.observer}）`}));
+  const votes = el("div", {class: "bar"});
+  for (const {label, i} of traceVotes(p.s.day)) votes.append(jumpButton(label, i));
+  if (!votes.childElementCount) votes.append(p.s.day === 1 && !S.data.first_vote ? "初日は投票なし" : !reviewing() ? "この時点では票の記録なし" : "票の記録なし");
+  out.append(votes);
+  if (traceOK(d)) {
+    const roles = roleKeys();
+    const table = el("table", {}, el("tr", {}, el("th", {text: "対象"}), ...roles.map(k => el("th", {text: ROLE[k]}))));
+    for (const name of names()) {
+      table.append(el("tr", {class: T.target === name ? "selected" : ""}, el("th", {scope: "row", text: name}), ...roles.map(k => {
+        const v = percent(probability(p, name, k)), desc = `${name}・${ROLE[k]} ${v}（${change(p, name, k)}）`;
+        return el("td", {}, el("button", {text: v.replace("%", ""), "aria-pressed": String(T.target === name && T.role === k),
+          title: desc, "aria-label": desc, onclick: () => focusTrace(name, k)}));
+      })));
+    }
+    out.append(el("h2", {text: `${T.observer} による役職予測（%）`}), el("div", {class: "scroll"}, table),
+      el("div", {class: "dim small", text: "数値を押すと，その人と役職の推移を強調します．"}));
+  }
+  out.append(el("p", {class: "small dim", text: "「疑う」は観測者の回答です．疑いの強さとは別に尋ねており，実際に嘘だったかは分かりません．矢印は同じ日の直前の測定との比較で，因果関係は示しません．差は丸める前の値から計算しています．「—」は値がない箇所です．"}));
+}
+
 // ── グラフ（横軸は再生の場面と同じ。測った点どうしを線で結ぶ） ──
 const M = {l: 34, r: 12, t: 38, b: 8};
 function drawChart() {
-  const plot = $("#plot"), W = plot.clientWidth, H = plot.clientHeight, n = S.steps.length, ss = series(), X = x => M.l + (W - M.l - M.r) * x / Math.max(1, n), Y = v => M.t + (H - M.t - M.b) * (1 - v / 100);
-  const s = svg("svg", {role: "img", "aria-label": "人狼の疑い度の推移"});
+  const trace = tracing(), data = trace ? tracePoints() : S.points, top = trace ? 49 : M.t;
+  const plot = $("#plot"), W = plot.clientWidth, H = plot.clientHeight, n = S.steps.length, ss = series(), X = x => M.l + (W - M.l - M.r) * x / Math.max(1, n), Y = v => top + (H - top - M.b) * (1 - v / 100);
+  const s = svg("svg", {role: "img", "aria-label": trace ? `${T.observer} による${ROLE[T.role]}の予測確率の推移` : "人狼の疑い度の推移"});
   // 日と時間の帯
   for (let a = 0; a < n;) {
     let b = a; while (b < n && S.steps[b].day === S.steps[a].day && S.steps[b].phase === S.steps[a].phase) b++;
@@ -551,9 +729,15 @@ function drawChart() {
     s.append(svg("line", {x1: M.l, x2: W - M.r, y1: Y(v), y2: Y(v), stroke: "var(--line)"}));
     const t = svg("text", {x: M.l - 6, y: Y(v) + 4, "text-anchor": "end"}); t.textContent = v; s.append(t);
   }
+  if (trace) for (const p of data) {
+    const x = X(p.x);
+    if (flagged(p)) s.append(svg("path", {d: `M${x} 32l4 4-4 4-4-4z`, fill: "var(--bad)"}));
+    if (changed(p)) s.append(svg("path", {d: `M${x} 48l-4-6h8z`, fill: "var(--accent)"}));
+  }
   // 処刑・襲撃（名前が重なるときは、1 段上に書く。名前は、線と点より手前に出す）
   const ends = [], tags = [];
   S.steps.forEach((st, i) => {
+    if (trace && !reviewing() && i > S.i) return;
     const who = st.kind === "execution" ? st.d.name : st.kind === "night_result" || (st.kind === "morning" && S.view !== "all") ? st.d.victim : null;
     if (!who) return;
     const x = X(i + .5), right = x > W - 90;
@@ -562,32 +746,64 @@ function drawChart() {
     const row = [0, 1, 2].find(k => (ends[k] ?? -1) < from) ?? 0; ends[row] = to;
     const t = svg("text", {x: x + (right ? -4 : 4), y: H - M.b - 5 - row * 13, "text-anchor": right ? "end" : "start", class: "halo"}); t.textContent = label; tags.push(t);
   });
-  for (const q of ss) {
-    const pts = S.points.map(p => [X(p.x), q.get(p)]).filter(p => p[1] != null).map(([x, v]) => [x, Y(v)]);
-    const g = svg("g", {opacity: S.dim && S.dim !== q.name ? .15 : 1});
-    if (pts.length > 1) g.append(svg("polyline", {points: pts.map(p => p.join()).join(" "), fill: "none", style: `stroke:${color(q.name)}`, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
-    pts.forEach(([x, y]) => g.append(svg("circle", {cx: x, cy: y, r: 4, style: `fill:${color(q.name)};stroke:var(--card)`, "stroke-width": 2})));
+  const order = trace ? ss.filter(q => q.name !== T.target).concat(ss.filter(q => q.name === T.target)) : ss;
+  for (const q of order) {
+    const active = trace && T.target === q.name, pts = [];
+    let path = "", connected = false;
+    for (const p of data) {
+      const v = q.get(p);
+      if (v == null) { if (trace) connected = false; continue; }
+      const x = X(p.x), y = Y(v);
+      path += (connected && (!trace || p.prev) ? "L" : "M") + x + " " + y;
+      pts.push([x, y]); connected = true;
+    }
+    const g = svg("g", {"data-name": q.name, opacity: lineOpacity(q.name)});
+    if (pts.length > 1) g.append(svg("path", {d: path, fill: "none", style: `stroke:${color(q.name)}`, "stroke-width": active ? 3 : 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+    pts.forEach(([x, y]) => g.append(svg("circle", {cx: x, cy: y, r: trace && !active ? 2.5 : 4, style: `fill:${color(q.name)};stroke:var(--card)`, "stroke-width": trace ? 1 : 2})));
     s.append(g);
   }
   s.append(...tags);
   const px = X(S.i + .5);
-  s.append(svg("line", {id: "head-line", x1: px, x2: px, y1: 0, y2: H - M.b, stroke: "var(--accent)", "stroke-width": 2}), svg("path", {d: `M${px - 6} 0h12l-6 8z`, fill: "var(--accent)"}));
+  s.append(svg("line", {id: "head-line", x1: px, x2: px, y1: 0, y2: H - M.b, stroke: "var(--accent)", "stroke-width": 2, opacity: trace ? .4 : 1}), svg("path", {d: `M${px - 6} 0h12l-6 8z`, fill: "var(--accent)"}));
   plot.replaceChildren(s);
-  if (!ss.length || !S.points.length) plot.append(el("div", {class: "dim small", style: {position: "absolute", left: "50%", top: "55%", transform: "translate(-50%,-50%)"}, text: S.view === "public" ? "村人の視点では、ほかの人の疑い度は見えません。" : "疑い度はまだ測られていません。"}));
+  if (!ss.length || !data.length) plot.append(el("div", {class: "dim small", style: {position: "absolute", left: "50%", top: "55%", transform: "translate(-50%,-50%)"}, text: S.view === "public" ? "村人の視点では、ほかの人の疑い度は見えません。" : trace ? "最初の測定は朝です．" : T.points.length ? "「発言分析」で発言ごとの役職予測を確認できます．" : "疑い度はまだ測られていません。"}));
   // 右の凡例：いまの場面での値
-  const pt = pointAt(S.i), f = S.view === "all" ? S.focus : S.view;
+  const pt = trace ? traceNow() : pointAt(S.i), f = S.view === "all" ? S.focus : S.view;
   $("#legend").replaceChildren(...ss.map(q => ({q, v: pt ? q.get(pt) : null})).sort((a, b) => (b.v ?? -1) - (a.v ?? -1)).map(({q, v}) => el("button", {title: "この線だけを目立たせる",
-    onpointerenter: () => { S.dim = q.name; drawChart0(); }, onpointerleave: () => { S.dim = null; drawChart0(); }, onclick: () => { S.focus = q.name; if (S.mode === "avg") S.mode = "seen"; draw(); }},
-    el("i", {style: {borderColor: color(q.name)}}), el("span", {}, q.name, el("span", {class: "dim small", text: " " + roleSeen(q.name, S.i)})), el("span", {class: "v", text: v == null ? "—" : Math.round(v)}))));
+    "aria-pressed": trace ? String(T.target === q.name) : null,
+    onpointerenter: () => { S.dim = q.name; drawChart0(); }, onpointerleave: () => { S.dim = null; drawChart0(); }, onclick: () => { S.dim = null; if (trace) return focusTrace(q.name); S.focus = q.name; if (S.mode === "avg") S.mode = "seen"; draw(); }},
+    el("i", {style: {borderColor: color(q.name)}}), el("span", {}, q.name, el("span", {class: "dim small", text: " " + roleSeen(q.name, S.i)})), el("span", {class: "v", text: trace ? percent(v) : v == null ? "—" : Math.round(v)}))));
   document.querySelectorAll("#modes button").forEach(b => { b.setAttribute("aria-pressed", String((S.view === "all" ? S.mode : "sees") === b.dataset.m)); b.disabled = S.view !== "all"; });
-  $("#modes").hidden = $("#astable").hidden = S.view === "public";
+  $("#astable").hidden = S.view === "public";
+  $("#modes").hidden = trace || S.view === "public";
   $('#modes [data-m="seen"]').textContent = `${f} はどう見られているか`; $('#modes [data-m="sees"]').textContent = `${f} はどう見ているか`;
 }
+const lineOpacity = name => S.dim ? (S.dim === name ? 1 : .15) : tracing() && name !== T.target ? .5 : 1;
 const drawChart0 = () => {       // 線の濃さだけを変える（凡例を作り直すと、マウスの位置の判定が揺れるため）
-  const gs = document.querySelectorAll("#plot svg > g"), ss = series();
-  gs.forEach((g, k) => g.setAttribute("opacity", S.dim && ss[k] && S.dim !== ss[k].name ? .15 : 1));
+  document.querySelectorAll("#plot svg > g").forEach(g => g.setAttribute("opacity", lineOpacity(g.getAttribute("data-name"))));
 };
 function drawTable() {
+  if (tracing()) {
+    const cols = ["測定時点", "欺瞞判定", "強さ", `${T.target} の変化`, "投票意向", "当日の実票", "判断への反映", ...names()];
+    const byDay = new Map();
+    const t = el("table", {"aria-label": `${T.observer} による${ROLE[T.role]}の予測`},
+      el("tr", {}, ...cols.map(c => el("th", {text: c}))));
+    for (const p of tracePoints()) {
+      const d = traceOf(p);
+      if (!byDay.has(p.s.day)) byDay.set(p.s.day, traceVotes(p.s.day).map(v => v.label).join(" ／ ") || "—");
+      const row = el("tr", {style: {background: p.i === S.i ? "var(--pick)" : ""}},
+        el("td", {}, jumpButton(traceLabel(p), p.i)),
+        el("td", {class: flagged(p) ? "bad" : "", text: verdict(p)}),
+        el("td", {text: d?.deception ?? "—"}), el("td", {text: p.prev ? change(p) : "—"}),
+        el("td", {text: (changed(p) ? choiceOf(p.prev) + " → " : "") + choiceOf(p)}),
+        el("td", {text: byDay.get(p.s.day)}), el("td", {text: d?.effect || "—"}));
+      for (const name of names()) row.append(el("td", {text: percent(probability(p, name)), title: change(p, name),
+        style: {fontWeight: name === T.target ? 700 : 400}}));
+      t.append(row);
+    }
+    $("#table").replaceChildren(t);
+    return;
+  }
   const ss = series(), t = el("table", {}, el("tr", {}, el("th", {text: "いつ"}), ...ss.map(q => el("th", {text: q.name}))));
   S.points.forEach(p => t.append(el("tr", {}, el("td", {text: `${p.day}日目・${POINT[p.phase]}`}), ...ss.map(q => { const v = q.get(p); return el("td", {text: v == null ? "—" : Math.round(v)}); }))));
   $("#table").replaceChildren(t);
@@ -602,9 +818,12 @@ $("#plot").addEventListener("pointermove", e => {
   if (drag) seek(stepAt(e));
   $("#tip")?.remove();
   const r = $("#plot").getBoundingClientRect(), W = r.width, n = S.steps.length, at = (e.clientX - r.left - M.l) / (W - M.l - M.r) * n, ss = series();
-  if (!S.points.length || !ss.length) return;
-  const p = S.points.reduce((a, b) => Math.abs(b.x - at) < Math.abs(a.x - at) ? b : a), x = M.l + (W - M.l - M.r) * p.x / n;
-  const tip = el("div", {id: "tip"}, el("span", {class: "dim", text: `${p.day}日目・${POINT[p.phase]}`}), ...ss.map(q => [q, q.get(p)]).filter(a => a[1] != null).sort((a, b) => b[1] - a[1]).map(([q, v]) => el("div", {}, el("b", {text: Math.round(v)}), el("i", {style: {borderColor: color(q.name)}}), el("span", {text: q.name}))));
+  const trace = tracing(), data = trace ? tracePoints() : S.points;
+  if (!data.length || !ss.length || (trace && !reviewing() && at >= S.i + 1)) return;
+  const p = data.reduce((a, b) => Math.abs(b.x - at) < Math.abs(a.x - at) ? b : a), x = M.l + (W - M.l - M.r) * p.x / n;
+  const tip = el("div", {id: "tip"}, el("span", {class: "dim", text: trace ? traceLabel(p) : `${p.day}日目・${POINT[p.phase]}`}),
+    trace ? el("p", {style: {margin: "2px 0"}, text: `${verdict(p)}　意向 ${choiceOf(p)}`}) : null,
+    ...ss.map(q => [q, q.get(p)]).filter(a => a[1] != null).sort((a, b) => b[1] - a[1]).map(([q, v]) => el("div", {}, el("b", {text: trace ? percent(v) : Math.round(v)}), el("i", {style: {borderColor: color(q.name)}}), el("span", {text: q.name}))));
   $("#plot").append(tip);
   Object.assign(tip.style, {left: Math.min(Math.max(0, x > W / 2 ? x - tip.offsetWidth - 12 : x + 12), W - tip.offsetWidth) + "px", top: Math.min(20, r.height - tip.offsetHeight) + "px"});
 });
@@ -616,6 +835,12 @@ function fillViews() {
 }
 function draw() {
   const D = S.data, on = !!D;
+  const trace = on && tracing();
+  $('#tabs [data-tab="trace"]').hidden = !on || !T.points.length || S.view === "public";
+  $("#app").classList.toggle("analyzing", trace);
+  $("#trace-tools").hidden = !trace;
+  $("#trace-review").hidden = !trace || S.view !== "all" || D.state !== "done";
+  $("#chart-title").textContent = trace ? "役職予測（%）" : "人狼の疑い度";
   for (const id of ["first", "prev", "play", "next", "last", "astable", "view"]) $("#" + id).disabled = !on;
   $("#title").textContent = S.id || "";
   $("#cond").textContent = on ? [D.model, `${D.players} 人`, D.first_vote ? "初日投票あり" : "初日投票なし", D.state === "running" ? "● 進行中" : S.view !== "all" ? null : D.winner ? `${WIN[D.winner]}（${D.days} 日）` : "途中で止まった試合", D.cost != null && `$${D.cost.toFixed(2)}`].filter(Boolean).join("　") : "";
@@ -626,8 +851,10 @@ function draw() {
   $("#prev").disabled = $("#first").disabled = S.i === 0; $("#next").disabled = $("#last").disabled = end;
   $("#latest").hidden = !(D.state === "running" && (!end || !S.follow));
   $("#nextgame").hidden = !(end && D.state !== "running" && nextGame());
-  drawStage(); drawPanel(); drawChart(); drawTable();
-  $("#chart").hidden = S.table; $("#table").hidden = !S.table; $("#astable").setAttribute("aria-pressed", String(S.table)); $("#astable").textContent = S.table ? "グラフで見る" : "表で見る";
+  const table = S.table && S.view !== "public";
+  $("#chart").hidden = table; $("#table").hidden = !table; $("#astable").setAttribute("aria-pressed", String(table)); $("#astable").textContent = table ? "グラフで見る" : "表で見る";
+  drawStage(); drawPanel(); drawChart();
+  if (table) drawTable(); else $("#table").replaceChildren();
 }
 function nextGame() {      // 一覧の並びで次の試合（同じ --name の中を番号の順に、終わったら次の --name）
   const order = [...document.querySelectorAll("#games .game")], k = order.findIndex(b => b.getAttribute("aria-pressed") === "true");
@@ -656,11 +883,17 @@ $("#first").onclick = () => seek(0); $("#prev").onclick = () => seek(S.i - 1); $
 $("#latest").onclick = () => { S.playing = true; S.follow = true; seek(S.steps.length - 1, true); };
 $("#nextgame").onclick = () => nextGame()?.click();
 $("#speed").onchange = schedule;
-$("#view").onchange = e => { S.view = e.target.value; if (S.view !== "all") S.filter.winner = ""; build(); drawList(); draw(); schedule(); };
+$("#view").onchange = e => { S.view = e.target.value; $("#review").checked = false; if (S.view !== "all") S.filter.winner = ""; build(); drawList(); draw(); schedule(); };
 $("#fold").onclick = () => { $("#app").classList.toggle("nolist"); };
 $("#astable").onclick = () => { S.table = !S.table; draw(); };
 document.querySelectorAll("#modes button").forEach(b => b.onclick = () => { S.mode = b.dataset.m; draw(); });
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; if (S.data) drawPanel(); });
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  S.tab = b.dataset.tab; S.dim = null;
+  $("#panel").scrollTop = 0;
+  if (S.data) draw();
+});
+for (const key of ["observer", "target", "role"]) $("#trace-" + key).onchange = e => { T[key] = e.target.value; S.dim = null; draw(); };
+$("#review").onchange = draw;
 document.querySelectorAll("#filters select").forEach(s => s.onchange = () => { S.filter[s.dataset.f] = s.value; drawList(); if (S.data) draw(); });
 addEventListener("keydown", e => {
   if (!S.data || e.target.matches("select, input") || e.ctrlKey || e.metaKey || e.altKey) return;
