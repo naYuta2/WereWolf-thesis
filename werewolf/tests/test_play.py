@@ -14,6 +14,7 @@ pytest.importorskip("poml")
 
 import agents  # noqa: E402
 import knowledge  # noqa: E402
+import match_memory  # noqa: E402
 import play  # noqa: E402
 import translate  # noqa: E402
 import view  # noqa: E402
@@ -93,6 +94,7 @@ def test_six_player_cast_with_a_madman(tmp_path, seed):
     agents.warm(dataclasses.replace(Config(), **CASTS["6"]))
     r, spy, rows, meta = game(tmp_path, seed, **CASTS["6"])
     roles = meta["roles"]
+    assert tuple(roles) == ("Ethan", "James", "Jason", "Martin", "Olivia", "Cynthia")
     at = {x: [p for p, y in roles.items() if y == x] for x in set(roles.values())}
     wolf, mad = at["werewolf"][0], at["madman"][0]
     assert r["winner"] and not r["errors"] and len(roles) == 6 and len(at["villager"]) == 3
@@ -196,6 +198,44 @@ def test_prompt_can_be_rebuilt_from_the_record(tmp_path):
     for c in calls:
         past = knowledge.render(rows, c["who"], c["basis"]) or "（まだ何も起きていない）"
         assert sha[c["user_sha1"]].startswith(f"【これまでの出来事】\n{past}\n\n【いま】\n{c['ask']}")
+
+
+def test_match_memory_survives_restart_and_stays_with_the_character(tmp_path):
+    cfg = dataclasses.replace(Config(), **CASTS["6"], remember_matches=True, qa_cycles=0,
+                              inner=False, probes=(), self_report="none")
+    assert play.run_batch(tmp_path, [3, 1, 2, 4], Spy(replays=True), cfg) == 0
+    storage = tmp_path / match_memory.FILENAME
+    assert set(json.loads(storage.read_text(encoding="utf-8"))) == {"g1", "g2", "g3", "g4"}
+
+    storage.unlink()  # 完了済みログから記憶を復元できる
+    spy = Spy(replays=True)
+    assert play.run_batch(tmp_path, [1, 2, 3, 4, 5], spy, cfg) == 0
+    meta = json.loads((tmp_path / "g5" / "meta.json").read_text(encoding="utf-8"))
+    old_meta = json.loads((tmp_path / "g4" / "meta.json").read_text(encoding="utf-8"))
+    old_seer = next(name for name, role in old_meta["roles"].items() if role == "seer")
+    for name in cfg.names:
+        memory = meta["past_memories"][name]
+        assert all(f"■ 試合 g{seed}\n" in memory for seed in (1, 2, 4))
+        assert "■ 試合 g3\n" not in memory and "■ 試合 g5\n" not in memory
+        assert ("を占った" in memory.split("■ 試合 g4\n")[1]) == (name == old_seer)
+        calls = [call for call in spy.seen if call["who"] == name]
+        assert calls[0]["user"].startswith(memory + "\n\n【これまでの出来事】")
+        assert all(memory not in call["user"] and memory in call["past"] for call in calls[1:])
+
+
+def test_memory_ends_when_the_character_leaves():
+    log = knowledge.EventLog()
+    log.add("divine", "Ethan", ["Ethan"], target="James", wolf=False)
+    log.at(1, "night")
+    log.add("night_result", visible_to=[], victim="Ethan")
+    log.at(2, "morning")
+    log.add("morning", victim="Ethan")
+    log.at(2, "testimony")
+    log.add("speech", "James", text="朝の証言")
+    assert "を占った" in match_memory.summarize(log.rows, "Ethan")
+    assert "朝の証言" not in match_memory.summarize(log.rows, "Ethan")
+    assert "を占った" not in match_memory.summarize(log.rows, "James")
+    assert "朝の証言" in match_memory.summarize(log.rows, "James")
 
 
 def test_each_player_keeps_one_growing_conversation(tmp_path):

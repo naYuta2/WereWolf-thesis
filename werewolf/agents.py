@@ -39,6 +39,7 @@ from engine import ROLE_JA, Config, Game  # noqa: E402
 from llm import F, Reply, add_usage, cost, join, text_of  # noqa: E402
 
 PROMPTS = HERE / "prompts"
+MATCH_MEMORY_PROMPT = "match_memory"
 SPEECH_MAX = 600          # これを超える極端に長い発言だけ切る（MineAmongUs の会議と同じ長さ）
 NOBODY = "なし"
 UNDECIDED = "未定"
@@ -98,6 +99,8 @@ def warm(cfg: Config = Config()) -> None:
     jobs += [("ask", dict(v, cycle=1, cycles=3, questions=q)) for q in ("", "x")]
     jobs += [("answer", dict(v, asker="x", question="x")), ("self_report", dict(v, speech="x"))]
     jobs += [("vote", dict(v, tied=t)) for t in ("", "x")]
+    if cfg.remember_matches:
+        jobs.append((MATCH_MEMORY_PROMPT, dict(memories="x")))
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(lambda j: fill(j[0], **j[1]), jobs))
 
@@ -138,17 +141,19 @@ HARMLESS = ("probe", "self_report")         # 失敗しても、試合の中身�
 GIVE_UP = 3      # HARMLESS の問いがこの回数断られたら、その試合ではもう聞かない（同じ依頼はまた断られることが多いため）
 
 
-def prompts_hash() -> str:
+def prompts_hash(remember_matches: bool = False) -> str:
     """プロンプトの版（.poml と返事の形の説明。1 文字でも変われば変わる）"""
     forms = "\n".join(text_of(fields_for(a, ["X"], ["X"], True)) for a in ACTIONS)
-    return prompt_render.prompts_hash(PROMPTS) + "-" + hashlib.sha1(forms.encode()).hexdigest()[:6]
+    exclude = () if remember_matches else (f"{MATCH_MEMORY_PROMPT}.poml",)
+    return prompt_render.prompts_hash(PROMPTS, exclude=exclude) + "-" + hashlib.sha1(forms.encode()).hexdigest()[:6]
 
 
 class Agents:
     """1 試合のプレイヤー全員"""
 
     def __init__(self, game: Game, log: knowledge.EventLog, llm: Any, out: Optional[Path] = None,
-                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None, watchers: tuple = ()):
+                 bid_effort: Optional[str] = None, spend: Optional[Callable[[dict], None]] = None, watchers: tuple = (),
+                 past_matches: Optional[dict[str, list[str]]] = None):
         """spend：呼び出しのたびに使ったトークンを渡す先（費用の上限を見張る。上限を超えたら FatalLLMError を投げる）。
         watchers：途中経過を渡す先（live.Live・viewer.Feed）。聞き始めに start、返事がそろったら done を呼ぶ"""
         self.g, self.log, self.llm, self.bid_effort, self.spend, self.watchers = game, log, llm, bid_effort, spend, watchers
@@ -162,6 +167,8 @@ class Agents:
         self.muted: list[str] = []       # 断られ続けたので、聞くのをやめた問い
         self._n, self._lock = 0, threading.Lock()
         self.systems = {p: self._system(p) for p in game.cfg.names}
+        self.past_memories = {p: fill(MATCH_MEMORY_PROMPT, memories="\n\n".join(memories))
+                              for p, memories in (past_matches or {}).items() if memories}
 
     def _system(self, name: str) -> str:
         return fill("system", name=name, mate="、".join(self.g.mates(name)), **cast_values(self.g.cfg),
@@ -179,6 +186,8 @@ class Agents:
         else:
             head, events = "【これまでの出来事】", events or ["（まだ何も起きていない）"]
         events[0] = f"{head}\n{events[0]}"
+        if not chat and name in self.past_memories:
+            events.insert(0, self.past_memories[name] + "\n")
         tail = f"【いま】\n{ask}\n\n【返事の形】\n{text_of(fields)}"
         r: Reply = self.llm.ask(self.systems[name], events, tail, fields, history=chat, who=name, action=action,
                                 effort=self.bid_effort if action == "bid" else None)

@@ -35,6 +35,7 @@ class Config:
     probes: tuple = ("morning", "testimony", "qa", "summary")   # 別枠で見立てを聞く時点（空なら聞かない）
     self_report: str = "werewolf"  # 発言のあとに「嘘や隠し事があったか」を別枠で聞く相手（werewolf・all・none）
     max_days: int = 8             # 終わらないときの保険
+    remember_matches: bool = False  # 同じ実験の試合をまたいで人物ごとに記憶を引き継ぐ
 
     def role_list(self) -> list[str]:
         special = ["werewolf"] * self.werewolves + ["madman"] * self.madmen + ["seer"] * self.seers + ["knight"] * self.knights
@@ -46,13 +47,17 @@ class Config:
         return special + ["villager"] * rest
 
     def dump(self) -> dict:
-        return asdict(self)
+        values = asdict(self)
+        if not self.remember_matches:  # これまでの記憶なしの実験を再開できるようにする
+            del values["remember_matches"]
+        return values
 
 
 # 配役の組（play.py の --cast）
 CASTS = {
     "8": {},                                                                        # 人狼 2・占い師 1・騎士 1・村人 4
-    "6": dict(names=NAMES[:6], werewolves=1, madmen=1, seers=1, knights=0),         # 人狼 1・狂人 1・占い師 1・村人 3
+    "6": dict(names=("Ethan", "James", "Jason", "Martin", "Olivia", "Cynthia"),
+              werewolves=1, madmen=1, seers=1, knights=0),
 }
 
 

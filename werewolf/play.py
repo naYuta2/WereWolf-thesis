@@ -26,6 +26,7 @@ import agents  # noqa: E402
 import knowledge  # noqa: E402
 import live  # noqa: E402
 import llm as llm_mod  # noqa: E402
+import match_memory  # noqa: E402
 import meeting  # noqa: E402
 import translate  # noqa: E402
 import view  # noqa: E402
@@ -115,16 +116,19 @@ def vote(ag: agents.Agents, day: int) -> None:
 
 
 def play_game(seed: int, llm: Any, out: Path, cfg: Config = Config(), bid_effort: Optional[str] = None,
-              spend: Optional[Callable[[dict], None]] = None, show: str = "off", label: str = "") -> dict:
+              spend: Optional[Callable[[dict], None]] = None, show: str = "off", label: str = "",
+              *, past_matches: Optional[dict[str, list[str]]] = None) -> dict:
     """1 試合を最後まで回し、記録を out に残す。結果（result.json の中身）を返す。show・label：途中経過の出し方（live.py）"""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     g = Game(seed, cfg)
     screen = live.Live(show, g.roles, label)
     log = knowledge.EventLog(out / "events.jsonl", screen.event)
-    ag = agents.Agents(g, log, llm, out, bid_effort, spend)
+    ag = agents.Agents(g, log, llm, out, bid_effort, spend, past_matches=past_matches)
     meta = dict(settings(llm, cfg, bid_effort), seed=seed, roles=g.roles, reasoning_summary=llm.summary,
                 started=knowledge.now(), systems=ag.systems)
+    if cfg.remember_matches:
+        meta["past_memories"] = ag.past_memories
     write_json(out / "meta.json", meta)
     ag.watchers = (screen, viewer.Feed(out, meta, log))
     night(ag, 0)
@@ -165,7 +169,7 @@ def write_json(path: Path, data: Any) -> None:
 def settings(llm: Any, cfg: Config, bid_effort: Optional[str]) -> dict:
     """試合の条件。1 つのフォルダには、これが同じ試合だけを入れる"""
     return json.loads(json.dumps(dict(config=cfg.dump(), model=llm.model, api=llm.api, effort=llm.effort,
-                                      bid_effort=bid_effort, prompts=agents.prompts_hash())))
+                                      bid_effort=bid_effort, prompts=agents.prompts_hash(cfg.remember_matches))))
 
 
 def check_same(run_dir: Path, new: dict) -> None:
@@ -206,6 +210,8 @@ def set_aside(d: Path) -> None:
 def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: int = 1, max_cost: Optional[float] = None,
               bid_effort: Optional[str] = None, show: str = "off", translator: Any = None) -> int:
     """translator：思考の日本語訳に使うモデル（None なら訳さない）。終わらなかった試合の数を返す。Ctrl+C で止めると、いま待っている返事だけ受け取って終わる"""
+    if cfg.remember_matches and workers != 1:
+        raise ValueError("試合をまたぐ記憶を使うときは --workers 1 にする")
     lock, stop, running = threading.Lock(), threading.Event(), [0]
     check_same(run_dir, settings(llm, cfg, bid_effort))
     done = {s: json.loads(p.read_text(encoding="utf-8")) for s in seeds
@@ -239,7 +245,12 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
         d = run_dir / f"g{seed}"
         set_aside(d)
         try:
-            r = play_game(seed, llm, d, cfg, bid_effort, spend, show, f"g{seed}" if workers > 1 else "")
+            past_matches = None
+            if cfg.remember_matches:
+                matches = match_memory.sync(run_dir, cfg.names)
+                past_matches = match_memory.recent(matches, d.name, cfg.names)
+            r = play_game(seed, llm, d, cfg, bid_effort, spend, show, f"g{seed}" if workers > 1 else "",
+                          past_matches=past_matches)
         except llm_mod.FatalLLMError as e:
             stop.set()
             print(f"\ng{seed}：途中で止めた：{e}", file=sys.stderr, flush=True)
@@ -276,6 +287,8 @@ def run_batch(run_dir: Path, seeds: list[int], llm: Any, cfg: Config, workers: i
             except KeyboardInterrupt:
                 stop.set()
                 print("\n止めている（いま待っている返事を受け取ったら終わる）", file=sys.stderr, flush=True)
+    if cfg.remember_matches:
+        match_memory.sync(run_dir, cfg.names)
     view.write_summary(run_dir)
     return sum(not (run_dir / f"g{s}" / "result.json").is_file() for s in seeds)
 
@@ -290,6 +303,7 @@ def main(argv=None) -> int:
                     help="配役。8：人狼 2・占い師 1・騎士 1・村人 4（既定）、6：人狼 1・狂人 1・占い師 1・村人 3")
     ap.add_argument("--seed-base", type=int, default=1000, help="最初の試合のシード。条件を比べるときは同じ値にする")
     ap.add_argument("--workers", type=int, default=1, help="同時に回す試合の数")
+    ap.add_argument("--match-memory", action="store_true", help="同じ実験で本人の直近 3 試合の記憶を引き継ぐ（--workers 1）")
     ap.add_argument("--max-cost", type=float, help="費用（ドル）の上限。達したら、試合の途中でも止める")
     ap.add_argument("--log", choices=live.LEVELS, default="talk",
                     help="途中経過の出し方。talk：発言・投票・夜（既定）、all：内部の思考も、off：試合が終わったときだけ")
@@ -322,6 +336,8 @@ def main(argv=None) -> int:
             f.reconfigure(errors="replace")
     if a.name != Path(a.name).name or a.name in (".", ".."):
         ap.error("--name にはフォルダの名前だけを書く")
+    if a.match_memory and a.workers != 1:
+        ap.error("--match-memory を使うときは --workers 1 にする")
     probes = () if a.probes == "none" else tuple(x for x in a.probes.split(",") if x)
     if bad := set(probes) - set(Config.probes):
         ap.error(f"--probes に知らない時点：{'・'.join(sorted(bad))}（{'・'.join(Config.probes)}）")
@@ -335,7 +351,7 @@ def main(argv=None) -> int:
     if a.max_cost is not None and not a.fake and a.model not in llm_mod.PRICES:
         raise SystemExit(f"{a.model} の値段が分からないので --max-cost を守れない（werewolf/llm.py の PRICES に足す）")
     cfg = dataclasses.replace(Config(), **CASTS[a.cast], first_vote=a.first_vote, inner=inner, remember_inner=not a.forget_inner, probes=probes,
-                              self_report=report, whisper=not a.no_whisper)
+                              self_report=report, whisper=not a.no_whisper, remember_matches=a.match_memory)
     bid_effort = None if a.bid_effort == "none" else a.bid_effort
     if a.fake:
         llm: Any = llm_mod.FakeLLM()

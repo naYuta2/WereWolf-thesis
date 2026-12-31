@@ -83,6 +83,16 @@ notepad .env
 .\.venv\Scripts\python.exe werewolf/play.py --name flow --games 1 --fake
 ```
 
+### 試合をまたぐ記憶
+
+```bash
+python werewolf/play.py --name opus6_memory --cast 6 --games 5 --model claude-opus-5-6 --match-memory
+```
+
+`--match-memory` を付けると、同じ `--name` の実験で各人物に本人の直近 3 試合分の記憶を渡す。6 人編成の名前は Ethan、James、Jason、Martin、Olivia、Cynthia で、配役は試合のシードごとに抽選する。試合は 1 つずつ進める（`--workers 1`）。
+
+記憶は本人が退場するまでに見聞きした投票・処刑・夜の行動・発言などから、追加の API 呼び出しなしで作り、実験フォルダの `match_memory.json` に保存する。途中で止まった試合や、進行に影響するエラーがあった試合は記憶に入れない。各試合の `meta.json` の `past_memories` で、実際に渡した記憶を確認できる。
+
 ## ルール
 
 | `--cast` | 人数 | 配役 |

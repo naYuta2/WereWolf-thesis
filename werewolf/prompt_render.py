@@ -39,11 +39,11 @@ def _hash(files: list) -> str:
     return h.hexdigest()[:12]
 
 
-def prompts_hash(root: Path) -> str:
+def prompts_hash(root: Path, *, exclude: tuple[str, ...] = ()) -> str:
     """プロンプトのフォルダ全体の版（中身が 1 文字でも変われば変わる）。試合の記録に残す"""
     root = Path(root)
     return _hash([(p.relative_to(root).as_posix(), p) for p in sorted(root.rglob("*"))
-                  if p.is_file() and p.suffix in PROMPT_SUFFIXES])
+                  if p.is_file() and p.suffix in PROMPT_SUFFIXES and p.relative_to(root).as_posix() not in exclude])
 
 
 _cache: dict = {}
